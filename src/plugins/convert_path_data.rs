@@ -395,8 +395,7 @@ fn format_num(n: f64, p: usize) -> String {
 }
 
 fn needs_separator(prev: char, next: char) -> bool {
-    matches!(prev, '0'..='9' | '.')
-        && matches!(next, '0'..='9' | '.' | '+')
+    matches!(prev, '0'..='9' | '.') && matches!(next, '0'..='9' | '.' | '+')
 }
 
 fn append_fragment(out: &mut String, fragment: &str) {
@@ -543,7 +542,8 @@ fn stringify_optimized(commands: &[Command], opts: &ConvertPathData) -> String {
             }
 
             if end > index + 1 {
-                let (fragment, x, y) = serialize_move_line_run(&commands[index..end], cur_x, cur_y, p);
+                let (fragment, x, y) =
+                    serialize_move_line_run(&commands[index..end], cur_x, cur_y, p);
                 s.push_str(&fragment);
                 cur_x = x;
                 cur_y = y;

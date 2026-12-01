@@ -541,8 +541,7 @@ fn strip_class_names(
     if kept.is_empty() {
         elem.attributes.shift_remove("class");
     } else if kept.len() * 2 - 1 < class_attr.len() {
-        elem.attributes
-            .insert("class".to_string(), kept.join(" "));
+        elem.attributes.insert("class".to_string(), kept.join(" "));
     }
 }
 
@@ -687,7 +686,8 @@ mod tests {
 
     #[test]
     fn test_inline_grouped_simple_selectors() {
-        let input = "<svg><style>.a,.b{fill:red}</style><rect class=\"a\"/><circle class=\"b\"/></svg>";
+        let input =
+            "<svg><style>.a,.b{fill:red}</style><rect class=\"a\"/><circle class=\"b\"/></svg>";
         let expected = "<svg><rect style=\"fill:red\"/><circle style=\"fill:red\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
@@ -708,7 +708,8 @@ mod tests {
 
     #[test]
     fn test_inline_tag_class_selector() {
-        let input = "<svg><style>rect.a{fill:red}</style><rect class=\"a\"/><circle class=\"a\"/></svg>";
+        let input =
+            "<svg><style>rect.a{fill:red}</style><rect class=\"a\"/><circle class=\"a\"/></svg>";
         let expected = "<svg><rect style=\"fill:red\"/><circle class=\"a\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
@@ -718,7 +719,8 @@ mod tests {
 
     #[test]
     fn test_inline_tag_id_selector() {
-        let input = "<svg><style>rect#hero{fill:red}</style><rect id=\"hero\"/><circle id=\"hero\"/></svg>";
+        let input =
+            "<svg><style>rect#hero{fill:red}</style><rect id=\"hero\"/><circle id=\"hero\"/></svg>";
         let expected = "<svg><rect id=\"hero\" style=\"fill:red\"/><circle id=\"hero\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();

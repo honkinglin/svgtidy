@@ -412,7 +412,10 @@ mod tests {
 
         apply_default_pipeline(&mut doc, &OptimizeOptions::default());
 
-        assert_eq!(printer::print(&doc), "<svg><rect style=\"fill:red\"/></svg>");
+        assert_eq!(
+            printer::print(&doc),
+            "<svg><rect style=\"fill:red\"/></svg>"
+        );
     }
 
     #[test]
