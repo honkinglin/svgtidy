@@ -1,5 +1,6 @@
 import { Suspense } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { Analytics } from '@vercel/analytics/react';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
 import { Playground } from './components/Playground';
@@ -29,6 +30,7 @@ function App() {
           <p>© {new Date().getFullYear()} SvgTidy. MIT License.</p>
         </div>
       </footer>
+      <Analytics />
     </BrowserRouter>
   )
 }
