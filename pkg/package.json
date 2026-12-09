@@ -5,7 +5,7 @@
     "Kyrie Lin"
   ],
   "description": "High-performance SVG optimizer written in Rust",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -15,7 +15,8 @@
     "svgtidy_bg.wasm",
     "svgtidy.js",
     "svgtidy_bg.js",
-    "svgtidy.d.ts"
+    "svgtidy.d.ts",
+    "node/"
   ],
   "main": "svgtidy.js",
   "types": "svgtidy.d.ts",
@@ -28,5 +29,13 @@
     "optimizer",
     "wasm",
     "webassembly"
-  ]
+  ],
+  "exports": {
+    ".": {
+      "types": "./svgtidy.d.ts",
+      "node": "./node/svgtidy.js",
+      "default": "./svgtidy.js"
+    },
+    "./package.json": "./package.json"
+  }
 }

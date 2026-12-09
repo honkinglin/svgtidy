@@ -39,7 +39,17 @@ import { optimize } from 'svgtidy';
 const svg = '<svg>...</svg>';
 const optimized = optimize(svg);
 console.log(optimized);
+
+// With options
+optimize(svg, {
+  precision: 2,                // decimal places (default: 3)
+  disable: ['removeTitle'],    // turn plugins off
+  enable: ['mergePaths'],      // turn on plugins that are off by default
+});
 ```
+
+Invalid XML is returned unchanged; invalid options (such as an unknown plugin name) throw.
+The package works in bundlers, browsers and Node.js (a Node build is picked automatically).
 
 ### 🦀 CLI (Command Line)
 
@@ -61,7 +71,7 @@ cargo install --path .
 # Optimize a single file
 svgtidy input.svg -o output.svg
 
-# Optimize a directory (recursive)
+# Optimize a directory (recursive, -o is required; failures exit with code 1)
 svgtidy icons/ -o dist/
 
 # Set precision and disable specific plugins
@@ -82,9 +92,14 @@ npm install vite-plugin-svgtidy
 import svgtidy from 'vite-plugin-svgtidy';
 
 export default {
-  plugins: [svgtidy()]
+  plugins: [svgtidy({ precision: 2, disable: ['removeTitle'] })]
 }
 ```
+
+- `import url from './icon.svg'` still returns a URL. In production builds the SVG is optimized and inlined as a data URL when it is under `build.assetsInlineLimit`, like Vite does by default.
+- `import markup from './icon.svg?raw'` returns the optimized markup.
+- SVGs referenced from CSS are optimized in the build output.
+- In dev, URL imports serve the original file.
 
 ### 📦 Webpack
 
@@ -103,7 +118,10 @@ module.exports = {
       {
         test: /\.svg$/,
         use: [
-          { loader: 'svgtidy-loader' }
+          {
+            loader: 'svgtidy-loader',
+            options: { precision: 2, disable: ['removeTitle'] }
+          }
         ]
       }
     ]
@@ -171,7 +189,7 @@ Options:
 
 ### Build WASM locally
 
-To build the WASM package for web usage (NPM):
+To build the WASM package for the JS test scripts:
 
 ```bash
 wasm-pack build --target bundler --out-dir npm/svgtidy-wasm
@@ -184,13 +202,13 @@ wasm-pack build --target bundler --out-dir npm/svgtidy-wasm
 
 ### Refreshing pkg
 
-Regenerate the checked-in browser bundle with:
+Regenerate the checked-in npm package with:
 
 ```bash
 ./scripts/build-pkg.sh
 ```
 
-The script removes the `.gitignore` recreated by `wasm-pack` and cleans legacy `svgx*` files so `pkg/` stays trackable and deterministic in git.
+The script builds the bundler target into `pkg/` and a Node.js target into `pkg/node/`, adds an `exports` map that picks the Node build under Node, and removes the `.gitignore` files `wasm-pack` creates so `pkg/` stays tracked in git. CI fails if `pkg/` is out of date.
 
 ### Comparing Against SVGO
 

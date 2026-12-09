@@ -30,7 +30,7 @@ svgtidy input.svg -o output.svg
 ```
 
 **Directory (Batch) Mode**
-Recursively optimizes all SVGs in `icons/` and saves them to `dist/`, maintaining directory structure.
+Recursively optimizes all SVGs in `icons/` and saves them to `dist/`, maintaining directory structure. `-o` is required in this mode.
 ```bash
 svgtidy icons/ -o dist/
 ```
@@ -101,11 +101,12 @@ module.exports = {
 Running directly in the browser or Node.js.
 
 ```javascript
-import init, { optimize } from 'svgtidy-wasm';
+import { optimize } from 'svgtidy';
 
-await init();
 const output = optimize('<svg>...</svg>');
-console.log(output);
+
+// With options
+optimize('<svg>...</svg>', { precision: 2, disable: ['removeTitle'] });
 ```
 
 ## 🔌 Configuration & Plugins

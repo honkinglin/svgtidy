@@ -2,6 +2,7 @@ use clap::Parser;
 use rayon::prelude::*;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use svgtidy::optimize_to_document;
 use svgtidy::pipeline::{unknown_plugin_names, OptimizeOptions};
 use svgtidy::printer;
@@ -69,59 +70,73 @@ fn main() {
     };
 
     if args.input.is_dir() {
-        // Batch Mode
-        let walker = WalkDir::new(&args.input).into_iter();
+        // Batch Mode: an output directory is required so files are never silently dropped
+        // or overwritten in place.
+        let out_dir = match args.output {
+            Some(ref dir) => dir.clone(),
+            None => {
+                eprintln!(
+                    "Error: an output directory is required when the input is a directory (use -o <DIR>)"
+                );
+                std::process::exit(1);
+            }
+        };
 
-        // Collect files first to parallelize
-        let files: Vec<PathBuf> = walker
+        let files: Vec<PathBuf> = WalkDir::new(&args.input)
+            .into_iter()
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().map_or(false, |ext| ext == "svg"))
+            .filter(|e| e.file_type().is_file())
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "svg"))
             .map(|e| e.path().to_owned())
             .collect();
 
         println!("Found {} SVG files. Processing in parallel...", files.len());
 
+        let failures = AtomicUsize::new(0);
         files.par_iter().for_each(|input_path| {
-            // Calculate output path
-            let output_path = if let Some(ref out_dir) = args.output {
-                // Mirror structure: out_dir + (input_path - args.input)
-                let relative = input_path.strip_prefix(&args.input).unwrap();
-                Some(out_dir.join(relative))
-            } else {
-                None // If no output dir, maybe print? Or overwrite? Let's safeguard and strictly require output dir for batch OR just print (too noisy).
-                     // Safest: require output dir for batch for now, or just don't write.
-            };
+            // Mirror structure: out_dir + (input_path - args.input)
+            let relative = input_path
+                .strip_prefix(&args.input)
+                .unwrap_or(input_path.as_path());
+            let output_path = out_dir.join(relative);
 
-            if let Ok(text) = fs::read_to_string(input_path) {
-                match process_string(&text, &options, args.pretty) {
-                    Ok(out) => {
-                        if let Some(path) = output_path {
-                            // Ensure parent exists
-                            if let Some(parent) = path.parent() {
-                                let _ = fs::create_dir_all(parent);
-                            }
-                            if let Err(e) = fs::write(&path, out) {
-                                eprintln!("Error writing {:?}: {}", path, e);
-                            } else {
-                                // Success silent?
-                            }
-                        } else {
-                            // If no output, just print summary? Or dry run?
-                        }
+            let result = fs::read_to_string(input_path)
+                .map_err(|e| format!("Could not read file: {}", e))
+                .and_then(|text| process_string(&text, &options, args.pretty))
+                .and_then(|out| {
+                    if let Some(parent) = output_path.parent() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("Could not create {:?}: {}", parent, e))?;
                     }
-                    Err(e) => eprintln!("Error processing {:?}: {}", input_path, e),
-                }
+                    fs::write(&output_path, out)
+                        .map_err(|e| format!("Could not write {:?}: {}", output_path, e))
+                });
+
+            if let Err(e) = result {
+                failures.fetch_add(1, Ordering::Relaxed);
+                eprintln!("Error processing {:?}: {}", input_path, e);
             }
         });
 
-        println!("Done.");
+        let failed = failures.into_inner();
+        println!(
+            "Done. {} optimized, {} failed.",
+            files.len() - failed,
+            failed
+        );
+        if failed > 0 {
+            std::process::exit(1);
+        }
     } else {
         // Single File Mode
         match fs::read_to_string(&args.input) {
             Ok(text) => match process_string(&text, &options, args.pretty) {
                 Ok(out) => {
                     if let Some(output_path) = args.output {
-                        fs::write(output_path, out).expect("Could not write output file");
+                        if let Err(e) = fs::write(&output_path, out) {
+                            eprintln!("Could not write {:?}: {}", output_path, e);
+                            std::process::exit(1);
+                        }
                     } else {
                         println!("{}", out);
                     }

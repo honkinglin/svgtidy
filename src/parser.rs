@@ -38,14 +38,26 @@ pub fn parse(text: &str) -> Result<Document, String> {
                     xmlparser::ElementEnd::Open => {
                         // Just finished attributes, nothing to do
                     }
-                    xmlparser::ElementEnd::Close(..) | xmlparser::ElementEnd::Empty => {
-                        if let Some(element) = element_stack.pop() {
-                            if let Some(parent) = element_stack.last_mut() {
-                                parent.children.push(Node::Element(element));
-                            } else {
-                                doc.root.push(Node::Element(element));
+                    xmlparser::ElementEnd::Close(prefix, local) => {
+                        let name = if prefix.is_empty() {
+                            local.as_str().to_string()
+                        } else {
+                            format!("{}:{}", prefix.as_str(), local.as_str())
+                        };
+                        match element_stack.last() {
+                            Some(open) if open.name == name => {}
+                            Some(open) => {
+                                return Err(format!(
+                                    "Mismatched closing tag: expected </{}>, found </{}>",
+                                    open.name, name
+                                ));
                             }
+                            None => return Err(format!("Unexpected closing tag </{}>", name)),
                         }
+                        close_element(&mut doc, &mut element_stack);
+                    }
+                    xmlparser::ElementEnd::Empty => {
+                        close_element(&mut doc, &mut element_stack);
                     }
                 }
             }
@@ -116,7 +128,21 @@ pub fn parse(text: &str) -> Result<Document, String> {
         }
     }
 
+    if let Some(open) = element_stack.last() {
+        return Err(format!("Unclosed element <{}>", open.name));
+    }
+
     Ok(doc)
+}
+
+fn close_element(doc: &mut Document, element_stack: &mut Vec<Element>) {
+    if let Some(element) = element_stack.pop() {
+        if let Some(parent) = element_stack.last_mut() {
+            parent.children.push(Node::Element(element));
+        } else {
+            doc.root.push(Node::Element(element));
+        }
+    }
 }
 
 fn push_node(doc: &mut Document, element_stack: &mut [Element], node: Node) {
@@ -161,5 +187,16 @@ mod tests {
             printer::print(&doc),
             "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg/>"
         );
+    }
+
+    #[test]
+    fn test_parse_rejects_unclosed_element() {
+        assert!(parse("<svg><g>").is_err());
+    }
+
+    #[test]
+    fn test_parse_rejects_mismatched_closing_tag() {
+        assert!(parse("<svg><g></svg>").is_err());
+        assert!(parse("<svg></svg></g>").is_err());
     }
 }

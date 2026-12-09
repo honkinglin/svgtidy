@@ -1,3 +1,8 @@
 declare module 'svgtidy' {
-  export function optimize(svg: string): string;
+  export interface OptimizeOptions {
+    precision?: number;
+    enable?: string[];
+    disable?: string[];
+  }
+  export function optimize(svg: string, options?: OptimizeOptions): string;
 }

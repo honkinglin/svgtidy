@@ -1,6 +1,6 @@
 {
   "name": "svgtidy-loader",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Webpack loader for svgtidy",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -18,7 +18,7 @@
   "author": "Kyrie Lin",
   "license": "MIT",
   "dependencies": {
-    "svgtidy": "^0.1.2"
+    "svgtidy": "^0.1.5"
   },
   "devDependencies": {
     "tsup": "^8.0.0",

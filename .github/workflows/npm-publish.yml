@@ -60,14 +60,14 @@ jobs:
         if: steps.check-publish.outputs.published == 'true'
         run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
 
-      - name: Build WASM
+      - name: Build WASM package
         if: steps.check-publish.outputs.published == 'true'
-        run: wasm-pack build --target web --out-dir npm/svgtidy-wasm
+        run: ./scripts/build-pkg.sh
 
       - name: Publish to NPM (OIDC)
         if: steps.check-publish.outputs.published == 'true'
         run: |
-          cd npm/svgtidy-wasm
+          cd pkg
           npm publish --provenance
 
   publish-plugins:
@@ -90,7 +90,7 @@ jobs:
           WASM_VERSION="${{ needs.publish-wasm.outputs.wasm_version }}"
           echo "Updating ${{ matrix.package }} to use svgtidy@$WASM_VERSION"
           cd npm/${{ matrix.package }}
-          npm pkg set dependencies.svgtidy-wasm="npm:svgtidy@$WASM_VERSION"
+          npm pkg set dependencies.svgtidy="^$WASM_VERSION"
 
       - name: Install dependencies
         run: |
