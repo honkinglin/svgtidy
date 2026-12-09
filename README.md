@@ -232,7 +232,7 @@ npm --prefix npm run compare:svgo -- ../test-cases --iterations 50
 
 ## 🤝 Contributing
 
-Contributions are welcome!
+Contributions are welcome! See [ROADMAP.md](ROADMAP.md) for what is planned (many missing plugins are good first issues) and [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 1.  Fork the repository.
 2.  Create a feature branch.

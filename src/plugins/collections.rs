@@ -20,6 +20,36 @@ pub fn find_used_ids(node: &Node, used_ids: &mut HashSet<String>) {
     }
 }
 
+/// Ids of `<symbol>` elements, which may be referenced from outside the document.
+///
+/// A `<symbol>` is only ever drawn through `<use>`, so a symbol with an id that nothing in the
+/// document uses is meant to be referenced from another file (`icons.svg#home` in an SVG
+/// sprite sheet). Callers combine this with the ids used inside the document.
+pub fn find_external_ids(nodes: &[Node], ids: &mut HashSet<String>) {
+    for node in nodes {
+        if let Node::Element(elem) = node {
+            if elem.name == "symbol" {
+                if let Some(id) = elem.attributes.get("id") {
+                    ids.insert(id.clone());
+                }
+            }
+            find_external_ids(&elem.children, ids);
+        }
+    }
+}
+
+/// Every id in the document.
+pub fn find_all_ids(nodes: &[Node], ids: &mut HashSet<String>) {
+    for node in nodes {
+        if let Node::Element(elem) = node {
+            if let Some(id) = elem.attributes.get("id") {
+                ids.insert(id.clone());
+            }
+            find_all_ids(&elem.children, ids);
+        }
+    }
+}
+
 pub fn node_has_used_id(node: &Node, used_ids: &HashSet<String>) -> bool {
     match node {
         Node::Element(elem) => {

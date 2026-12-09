@@ -12,7 +12,10 @@ impl Plugin for RemoveScriptElement {
 fn remove_script_recursive(nodes: &mut Vec<Node>) {
     nodes.retain(|node| {
         if let Node::Element(elem) = node {
-            if elem.name == "script" || elem.name == "foreignObject" {
+            // Also matches prefixed XHTML scripts inside <foreignObject>, e.g. <html:script>.
+            // <foreignObject> itself is kept: its content is rendered.
+            let local_name = elem.name.rsplit(':').next().unwrap_or(&elem.name);
+            if local_name == "script" {
                 return false;
             }
         }
@@ -65,9 +68,9 @@ mod tests {
     }
 
     #[test]
-    fn test_remove_foreign_object() {
-        let input = "<svg><foreignObject><div>unsafe</div></foreignObject><rect/></svg>";
-        let expected = "<svg><rect/></svg>";
+    fn test_keep_foreign_object_but_remove_its_scripts() {
+        let input = "<svg><foreignObject><div onclick=\"x()\">hi<script>x()</script><html:script>y()</html:script></div></foreignObject><rect/></svg>";
+        let expected = "<svg><foreignObject><div>hi</div></foreignObject><rect/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
         RemoveScriptElement.apply(&mut doc);

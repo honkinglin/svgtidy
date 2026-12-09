@@ -55,25 +55,12 @@ fn cleanup_list(val: &str, opts: &CleanupListOfValues) -> String {
             clean_str.push(' ');
         }
 
-        // Process number
-        // Simple numeric cleanup logic duplicated from cleanup_numeric_values?
-        // Should use a shared helper.
-        // For now, minimal impl.
-
         if let Ok(num) = part.trim_end_matches("px").parse::<f64>() {
-            let p = opts.float_precision;
-            let factor = 10u32.pow(p as u32) as f64;
-            let rounded = (num * factor).round() / factor;
-            let mut s = rounded.to_string();
-
-            if opts.leading_zero {
-                if s.starts_with("0.") {
-                    s = s[1..].to_string();
-                } else if s.starts_with("-0.") {
-                    s = format!("-{}", &s[2..]);
-                }
-            }
-            clean_str.push_str(&s);
+            clean_str.push_str(&crate::plugins::util::format_number(
+                num,
+                opts.float_precision,
+                opts.leading_zero,
+            ));
         } else {
             clean_str.push_str(part);
         }

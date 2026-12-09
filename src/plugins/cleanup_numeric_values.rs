@@ -69,23 +69,8 @@ fn cleanup_number(val: &str, opts: &CleanupNumericValues) -> String {
 
     // 2. Parse number
     if let Ok(num) = clean_val.parse::<f64>() {
-        // 3. Round
-        // Format with precision
-        let p = opts.float_precision;
-        let factor = 10u32.pow(p as u32) as f64;
-        let rounded = (num * factor).round() / factor;
-
-        let s = rounded.to_string();
-
-        // 4. Remove leading zero: 0.5 -> .5, -0.5 -> -.5
-        if opts.leading_zero {
-            if s.starts_with("0.") {
-                return s[1..].to_string();
-            } else if s.starts_with("-0.") {
-                return format!("-{}", &s[2..]);
-            }
-        }
-        return s;
+        // 3. Round and format (0.5 -> .5 when leading_zero is set)
+        return crate::plugins::util::format_number(num, opts.float_precision, opts.leading_zero);
     }
 
     // Fallback if parse fails (e.g. lists, percentages if parser failed)

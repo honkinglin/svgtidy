@@ -78,6 +78,73 @@ impl Matrix {
 }
 
 fn optimize_transform(transform_str: &str, opts: &ConvertTransform) -> String {
+    let optimized = optimize_transform_combined(transform_str, opts);
+    if optimized.is_empty() {
+        return optimized;
+    }
+
+    // Combining into one matrix is not always shorter (`rotate(30 5 5)` would become a
+    // six-number matrix), so keep the original, minified, when it wins.
+    let original = minify_transform_list(transform_str);
+    if original.len() <= optimized.len() {
+        original
+    } else {
+        optimized
+    }
+}
+
+/// Minifies a transform list without changing its meaning: collapses whitespace and commas and
+/// drops the spaces around parentheses.
+fn minify_transform_list(transform_str: &str) -> String {
+    let mut out = String::with_capacity(transform_str.len());
+    let mut pending_space = false;
+    for c in transform_str.trim().chars() {
+        if c.is_whitespace() || c == ',' {
+            pending_space = true;
+            continue;
+        }
+        if pending_space {
+            let prev = out.chars().last();
+            if !matches!(prev, Some('(') | Some(')') | None) && c != ')' && c != '(' {
+                out.push(' ');
+            }
+            pending_space = false;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A pure rotation, `rotate(angle)` or `rotate(angle cx cy)`, if the matrix is one.
+fn rotation_string(m: &Matrix, opts: &ConvertTransform) -> Option<String> {
+    let is_rotation =
+        is_approx(m.a, m.d) && is_approx(m.b, -m.c) && (m.a * m.a + m.b * m.b - 1.0).abs() < 1e-9;
+    if !is_rotation {
+        return None;
+    }
+
+    let (sin, cos) = (m.b, m.a);
+    let angle = format_num(m.b.atan2(m.a) * 180.0 / PI, opts.deg_precision);
+    if is_approx(m.e, 0.0) && is_approx(m.f, 0.0) {
+        return Some(format!("rotate({})", angle));
+    }
+
+    // Rotation about (cx, cy): e = cx(1 - cos) + cy sin, f = cy(1 - cos) - cx sin.
+    let det = 2.0 - 2.0 * cos;
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let cx = ((1.0 - cos) * m.e - sin * m.f) / det;
+    let cy = (sin * m.e + (1.0 - cos) * m.f) / det;
+    Some(format!(
+        "rotate({} {} {})",
+        angle,
+        format_num(cx, opts.float_precision),
+        format_num(cy, opts.float_precision)
+    ))
+}
+
+fn optimize_transform_combined(transform_str: &str, opts: &ConvertTransform) -> String {
     // 1. Parse into list of matrices
     let matrices = parse_transform(transform_str);
     if matrices.is_empty() {
@@ -126,8 +193,7 @@ fn optimize_transform(transform_str: &str, opts: &ConvertTransform) -> String {
         );
     }
 
-    // Default to matrix(...)
-    format!(
+    let matrix = format!(
         "matrix({} {} {} {} {} {})",
         format_num(combined.a, opts.float_precision),
         format_num(combined.b, opts.float_precision),
@@ -135,7 +201,13 @@ fn optimize_transform(transform_str: &str, opts: &ConvertTransform) -> String {
         format_num(combined.d, opts.float_precision),
         format_num(combined.e, opts.float_precision),
         format_num(combined.f, opts.float_precision)
-    )
+    );
+
+    // A rotation is usually shorter, and keeps the angle exact rather than rounding sin/cos.
+    match rotation_string(&combined, opts) {
+        Some(rotate) if rotate.len() <= matrix.len() => rotate,
+        _ => matrix,
+    }
 }
 
 fn is_approx(a: f64, b: f64) -> bool {
@@ -152,16 +224,7 @@ fn is_identity(m: &Matrix) -> bool {
 }
 
 fn format_num(n: f64, p: usize) -> String {
-    let factor = 10u32.pow(p as u32) as f64;
-    let rounded = (n * factor).round() / factor;
-    let s = rounded.to_string();
-    if s.starts_with("0.") {
-        s[1..].to_string()
-    } else if s.starts_with("-0.") {
-        format!("-{}", &s[2..])
-    } else {
-        s
-    }
+    crate::plugins::util::format_number(n, p, true)
 }
 
 fn parse_transform(s: &str) -> Vec<Matrix> {
@@ -363,5 +426,27 @@ mod tests {
         let opts = ConvertTransform::default();
         let out = optimize_transform(input, &opts);
         assert_eq!(out, "");
+    }
+
+    fn optimize(t: &str) -> String {
+        optimize_transform(t, &ConvertTransform::default())
+    }
+
+    #[test]
+    fn test_never_longer_than_original() {
+        assert_eq!(optimize("rotate(30, 5, 5)"), "rotate(30 5 5)");
+        assert_eq!(
+            optimize(" translate(10, 10)  skewX(5) "),
+            "translate(10 10)skewX(5)"
+        );
+    }
+
+    #[test]
+    fn test_combined_rotation_is_written_as_rotate() {
+        assert_eq!(optimize("rotate(10) rotate(20)"), "rotate(30)");
+        assert_eq!(
+            optimize("translate(5 5) rotate(90) translate(-5 -5)"),
+            "rotate(90 5 5)"
+        );
     }
 }

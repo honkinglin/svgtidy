@@ -32,6 +32,7 @@ fn convert_element_colors(elem: &mut Element, ancestor_has_fill: bool, has_style
     let color_attrs = [
         "fill",
         "stroke",
+        "color",
         "stop-color",
         "flood-color",
         "lighting-color",

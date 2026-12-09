@@ -1,4 +1,4 @@
-use crate::plugins::collections::find_used_ids;
+use crate::plugins::collections::{find_all_ids, find_external_ids, find_used_ids};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::{HashMap, HashSet};
@@ -16,7 +16,17 @@ impl Plugin for CleanupIds {
             find_used_ids(node, &mut used_ids);
         }
 
-        let rename_map = build_rename_map(&doc.root, &used_ids);
+        // Symbols nothing here uses are there for other files (sprite sheets): keep their ids
+        // as they are. Symbols used inside the document can be renamed like any other id.
+        let mut external_ids = HashSet::new();
+        find_external_ids(&doc.root, &mut external_ids);
+        external_ids.retain(|id| !used_ids.contains(id));
+        used_ids.extend(external_ids.iter().cloned());
+
+        let mut all_ids = HashSet::new();
+        find_all_ids(&doc.root, &mut all_ids);
+
+        let rename_map = build_rename_map(&doc.root, &used_ids, &external_ids, &all_ids);
 
         cleanup_ids_in_nodes(&mut doc.root, &used_ids, &rename_map);
     }
@@ -49,15 +59,31 @@ fn cleanup_ids_in_nodes(
     }
 }
 
-fn build_rename_map(nodes: &[Node], used_ids: &HashSet<String>) -> HashMap<String, String> {
+fn build_rename_map(
+    nodes: &[Node],
+    used_ids: &HashSet<String>,
+    external_ids: &HashSet<String>,
+    all_ids: &HashSet<String>,
+) -> HashMap<String, String> {
     let mut ordered = Vec::new();
     collect_used_ids_in_order(nodes, used_ids, &mut ordered);
 
     let mut map = HashMap::new();
-    for (index, id) in ordered.into_iter().enumerate() {
-        let candidate = short_id(index);
+    let mut next = 0;
+    for id in ordered {
+        if external_ids.contains(&id) {
+            continue;
+        }
+        // Never hand out a name that already exists in the document: an id that is kept as
+        // it is would otherwise end up shared by two elements.
+        let mut candidate = short_id(next);
+        while all_ids.contains(&candidate) {
+            next += 1;
+            candidate = short_id(next);
+        }
         if candidate.len() < id.len() {
             map.insert(id, candidate);
+            next += 1;
         }
     }
     map
@@ -214,5 +240,37 @@ mod tests {
         CleanupIds.apply(&mut doc);
 
         assert_eq!(printer::print(&doc), input);
+    }
+
+    #[test]
+    fn test_cleanup_ids_keeps_symbol_ids_for_sprite_sheets() {
+        let input = "<svg><symbol id=\"icon-home\"><path/></symbol><linearGradient id=\"gradient\"/><rect fill=\"url(#gradient)\"/></svg>";
+        let expected = "<svg><symbol id=\"icon-home\"><path/></symbol><linearGradient id=\"a\"/><rect fill=\"url(#a)\"/></svg>";
+
+        let mut doc = parser::parse(input).unwrap();
+        CleanupIds.apply(&mut doc);
+        assert_eq!(printer::print(&doc), expected);
+    }
+
+    #[test]
+    fn test_cleanup_ids_renames_symbols_used_in_the_document() {
+        let input =
+            "<svg><symbol id=\"long-icon\"><path/></symbol><use href=\"#long-icon\"/></svg>";
+        let expected = "<svg><symbol id=\"a\"><path/></symbol><use href=\"#a\"/></svg>";
+
+        let mut doc = parser::parse(input).unwrap();
+        CleanupIds.apply(&mut doc);
+        assert_eq!(printer::print(&doc), expected);
+    }
+
+    #[test]
+    fn test_cleanup_ids_never_creates_duplicate_ids() {
+        let input = "<svg><linearGradient id=\"b\"/><linearGradient id=\"cc\"/><rect fill=\"url(#b)\"/><rect fill=\"url(#cc)\"/></svg>";
+
+        let mut doc = parser::parse(input).unwrap();
+        CleanupIds.apply(&mut doc);
+        let output = printer::print(&doc);
+        assert_eq!(output.matches("id=\"b\"").count(), 1, "{output}");
+        assert!(output.contains("fill=\"url(#b)\""), "{output}");
     }
 }

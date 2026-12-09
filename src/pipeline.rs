@@ -70,7 +70,8 @@ const PLUGIN_DESCRIPTORS: &[PluginDescriptor] = &[
     },
     PluginDescriptor {
         name: "removeRasterImages",
-        enabled_by_default: true,
+        // Embedded images are visible content; removing them is opt-in, as in SVGO.
+        enabled_by_default: false,
     },
     PluginDescriptor {
         name: "removeStyleElement",

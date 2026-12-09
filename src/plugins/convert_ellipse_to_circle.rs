@@ -1,18 +1,22 @@
+use crate::plugins::util::{animated_ids, is_animated};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
+use std::collections::HashSet;
 
 pub struct ConvertEllipseToCircle;
 
 impl Plugin for ConvertEllipseToCircle {
     fn apply(&self, doc: &mut Document) {
-        process_nodes(&mut doc.root);
+        let animated = animated_ids(&doc.root);
+        process_nodes(&mut doc.root, &animated);
     }
 }
 
-fn process_nodes(nodes: &mut Vec<Node>) {
+fn process_nodes(nodes: &mut Vec<Node>, animated: &HashSet<String>) {
     for node in nodes {
         if let Node::Element(elem) = node {
-            if elem.name == "ellipse" {
+            // An animation of rx or ry would have nothing to act on once it is a circle.
+            if elem.name == "ellipse" && !is_animated(elem, animated) {
                 let rx = elem.attributes.get("rx").cloned();
                 let ry = elem.attributes.get("ry").cloned();
 
@@ -25,7 +29,7 @@ fn process_nodes(nodes: &mut Vec<Node>) {
                     }
                 }
             }
-            process_nodes(&mut elem.children);
+            process_nodes(&mut elem.children, animated);
         }
     }
 }
@@ -49,6 +53,14 @@ mod tests {
     #[test]
     fn test_keep_ellipse() {
         let input = "<svg><ellipse rx=\"5\" ry=\"10\"/></svg>";
+        let mut doc = parser::parse(input).unwrap();
+        ConvertEllipseToCircle.apply(&mut doc);
+        assert_eq!(printer::print(&doc), input);
+    }
+
+    #[test]
+    fn test_keep_animated_ellipse() {
+        let input = "<svg><ellipse rx=\"2\" ry=\"2\"><animate attributeName=\"rx\" to=\"4\"/></ellipse></svg>";
         let mut doc = parser::parse(input).unwrap();
         ConvertEllipseToCircle.apply(&mut doc);
         assert_eq!(printer::print(&doc), input);

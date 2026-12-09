@@ -25,7 +25,7 @@ fn print_node(node: &Node, out: &mut String) {
                 out.push(' ');
                 out.push_str(k);
                 out.push_str("=\"");
-                out.push_str(v);
+                push_attr_value(out, v);
                 out.push('"');
             }
 
@@ -81,7 +81,7 @@ fn print_node_pretty(node: &Node, out: &mut String, indent: usize) {
                 out.push(' ');
                 out.push_str(k);
                 out.push_str("=\"");
-                out.push_str(v);
+                push_attr_value(out, v);
                 out.push('"');
             }
 
@@ -150,6 +150,22 @@ fn has_only_text_children(children: &[Node]) -> bool {
     children.iter().all(|child| matches!(child, Node::Text(_)))
 }
 
+/// Writes an attribute value for a double-quoted attribute.
+///
+/// Values are kept as they appeared in the source (entity references included), so only the
+/// characters that would break the markup are escaped: `"` can appear when the source used
+/// single quotes or a plugin produced it (e.g. CSS `font-family:"Open Sans"`), and `<` can come
+/// from CSS text moved out of a `<style>` element.
+fn push_attr_value(out: &mut String, value: &str) {
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            _ => out.push(c),
+        }
+    }
+}
+
 fn write_indent(out: &mut String, indent: usize) {
     for _ in 0..indent {
         out.push_str("  ");
@@ -160,6 +176,26 @@ fn write_indent(out: &mut String, indent: usize) {
 mod tests {
     use super::*;
     use crate::parser;
+
+    #[test]
+    fn test_print_escapes_quotes_in_attribute_values() {
+        // Single-quoted source attribute containing double quotes.
+        let mut doc =
+            crate::parser::parse("<svg><text font-family='\"Open Sans\"'/></svg>").unwrap();
+        // `<` cannot appear in source attribute values, but plugins can produce it.
+        if let Node::Element(svg) = &mut doc.root[0] {
+            if let Node::Element(text) = &mut svg.children[0] {
+                text.attributes
+                    .insert("data-x".to_string(), "a<b".to_string());
+            }
+        }
+
+        let expected = "<svg><text font-family=\"&quot;Open Sans&quot;\" data-x=\"a&lt;b\"/></svg>";
+        assert_eq!(print(&doc), expected);
+        assert!(
+            print_pretty(&doc).contains("font-family=\"&quot;Open Sans&quot;\" data-x=\"a&lt;b\"")
+        );
+    }
 
     #[test]
     fn test_print_pretty_nested_elements() {

@@ -1,62 +1,94 @@
+use crate::plugins::util::animated_ids;
 use crate::plugins::Plugin;
-use crate::tree::{Document, Node};
+use crate::tree::{Document, Element, Node};
+use std::collections::HashSet;
 
+/// Pushes a group's `transform` down onto its only child, so that collapseGroups can remove the
+/// group. Follows SVGO's rules for when this keeps rendering unchanged. Groups with several
+/// children keep their transform: copying it to each child would make the file larger.
 pub struct MoveGroupAttrsToElems;
 
 impl Plugin for MoveGroupAttrsToElems {
     fn apply(&self, doc: &mut Document) {
-        process_nodes(&mut doc.root);
+        let animated = animated_ids(&doc.root);
+        process_nodes(&mut doc.root, &animated);
     }
 }
 
-fn process_nodes(nodes: &mut Vec<Node>) {
-    // We need to iterate and modify.
-    // If we modify a group, we might need to process its children again?
-    // Let's do a recursive traversal.
+/// Children that can take the group's transform. Basic shapes are included because this runs
+/// before convertShapeToPath.
+fn accepts_transform(name: &str) -> bool {
+    matches!(
+        name,
+        "g" | "path" | "text" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
+    )
+}
 
+fn can_move_transform(group: &Element, animated: &HashSet<String>) -> bool {
+    if group.children.is_empty() || !group.attributes.contains_key("transform") {
+        return false;
+    }
+
+    // clip-path, mask, filter, url() paints and markers are resolved in the group's coordinate
+    // system, so the transform has to stay where they can see it.
+    if group
+        .attributes
+        .values()
+        .any(|value| value.contains("url("))
+    {
+        return false;
+    }
+
+    // An animateTransform elsewhere may target the group's own transform.
+    if group
+        .attributes
+        .get("id")
+        .is_some_and(|id| animated.contains(id))
+    {
+        return false;
+    }
+
+    // Exactly one child, a graphics element that takes a transform. A child with an id may be
+    // drawn again by <use>, which would not see the group's transform. Whitespace between tags
+    // does not count.
+    let mut elements = 0;
+    for child in &group.children {
+        match child {
+            Node::Element(child) => {
+                if !accepts_transform(&child.name) || child.attributes.contains_key("id") {
+                    return false;
+                }
+                elements += 1;
+            }
+            Node::Text(text) if text.trim().is_empty() => {}
+            _ => return false,
+        }
+    }
+    elements == 1
+}
+
+fn process_nodes(nodes: &mut [Node], animated: &HashSet<String>) {
     for node in nodes {
         if let Node::Element(elem) = node {
-            if elem.name == "g" {
-                // Try to move attributes to children
-                if !elem.children.is_empty() {
-                    if !elem
-                        .children
-                        .iter()
-                        .all(|child| matches!(child, Node::Element(_)))
-                    {
-                        process_nodes(&mut elem.children);
-                        continue;
-                    }
-
-                    let cached_transform = elem.attributes.get("transform").cloned();
-
-                    // inheritable attributes
-                    // If we move them, we remove them from group.
-                    // But we can only move if ALL children can accept them?
-                    // Or we just push them down?
-                    // SVGO logic: if group has nothing else, we can push down.
-                    // This is complex. Let's strictly implement Transform propagation for now as it solves the "unwrappable group" issue.
-
-                    if let Some(ref root_transform) = cached_transform {
-                        for child in &mut elem.children {
-                            if let Node::Element(child_elem) = child {
-                                // Prepend group transform to child transform
-                                if let Some(child_t) = child_elem.attributes.get_mut("transform") {
-                                    *child_t = format!("{} {}", root_transform, child_t);
-                                } else {
-                                    child_elem
+            if elem.name == "g" && can_move_transform(elem, animated) {
+                if let Some(group_transform) = elem.attributes.shift_remove("transform") {
+                    for child in &mut elem.children {
+                        if let Node::Element(child) = child {
+                            // The group's transform applies first, so it goes in front.
+                            match child.attributes.get_mut("transform") {
+                                Some(own) => *own = format!("{} {}", group_transform, own),
+                                None => {
+                                    child
                                         .attributes
-                                        .insert("transform".to_string(), root_transform.clone());
+                                        .insert("transform".to_string(), group_transform.clone());
                                 }
                             }
                         }
-                        // Remove from group
-                        elem.attributes.shift_remove("transform");
                     }
                 }
             }
 
-            process_nodes(&mut elem.children);
+            process_nodes(&mut elem.children, animated);
         }
     }
 }
@@ -68,14 +100,25 @@ mod tests {
     use crate::printer;
 
     #[test]
-    fn test_move_transform() {
-        let input = "<svg><g transform=\"scale(2)\"><rect width=\"10\"/><circle/></g></svg>";
-        let expected = "<svg><g><rect width=\"10\" transform=\"scale(2)\"/><circle transform=\"scale(2)\"/></g></svg>";
+    fn test_move_transform_to_only_child() {
+        // Whitespace between tags does not block the move.
+        let input = "<svg><g transform=\"scale(2)\">\n  <rect width=\"10\"/>\n</g></svg>";
+        let expected = "<svg><g>\n  <rect width=\"10\" transform=\"scale(2)\"/>\n</g></svg>";
         // Note: CollapseGroups would later remove the empty <g>
 
         let mut doc = parser::parse(input).unwrap();
         MoveGroupAttrsToElems.apply(&mut doc);
         assert_eq!(printer::print(&doc), expected);
+    }
+
+    #[test]
+    fn test_keep_transform_on_groups_with_several_children() {
+        // Copying the transform to every child would make the output larger.
+        let input = "<svg><g transform=\"scale(2)\"><rect width=\"10\"/><circle/></g></svg>";
+
+        let mut doc = parser::parse(input).unwrap();
+        MoveGroupAttrsToElems.apply(&mut doc);
+        assert_eq!(printer::print(&doc), input);
     }
 
     #[test]
@@ -96,5 +139,41 @@ mod tests {
         MoveGroupAttrsToElems.apply(&mut doc);
 
         assert_eq!(printer::print(&doc), input);
+    }
+
+    #[test]
+    fn test_keep_transform_on_groups_with_references() {
+        for input in [
+            "<svg><g transform=\"translate(5)\" clip-path=\"url(#c)\"><rect/></g></svg>",
+            "<svg><g transform=\"translate(5)\" mask=\"url(#m)\"><rect/></g></svg>",
+            "<svg><g transform=\"scale(2)\" filter=\"url(#f)\"><rect/></g></svg>",
+            "<svg><g transform=\"scale(2)\" fill=\"url(#g)\"><rect/></g></svg>",
+            "<svg><g transform=\"scale(2)\" style=\"filter:url(#f)\"><rect/></g></svg>",
+        ] {
+            let mut doc = parser::parse(input).unwrap();
+            MoveGroupAttrsToElems.apply(&mut doc);
+            assert_eq!(printer::print(&doc), input);
+        }
+    }
+
+    #[test]
+    fn test_keep_transform_when_child_has_id() {
+        let input = "<svg><g transform=\"scale(2)\"><rect id=\"r\"/></g><use href=\"#r\"/></svg>";
+        let mut doc = parser::parse(input).unwrap();
+        MoveGroupAttrsToElems.apply(&mut doc);
+        assert_eq!(printer::print(&doc), input);
+    }
+
+    #[test]
+    fn test_keep_transform_with_animation_or_non_graphics_children() {
+        for input in [
+            "<svg><g transform=\"scale(2)\"><rect/><animateTransform attributeName=\"transform\"/></g></svg>",
+            "<svg><g transform=\"scale(2)\"><title>t</title><rect/></g></svg>",
+            "<svg><g id=\"g\" transform=\"scale(2)\"><rect/></g><animateTransform href=\"#g\" attributeName=\"transform\"/></svg>",
+        ] {
+            let mut doc = parser::parse(input).unwrap();
+            MoveGroupAttrsToElems.apply(&mut doc);
+            assert_eq!(printer::print(&doc), input);
+        }
     }
 }

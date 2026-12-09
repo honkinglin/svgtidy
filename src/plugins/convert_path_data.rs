@@ -37,8 +37,63 @@ fn process_paths(nodes: &mut Vec<Node>, opts: &ConvertPathData) {
 }
 
 fn optimize_path_data(d: &str, opts: &ConvertPathData) -> String {
-    let commands = parse_path_data(d);
-    stringify_optimized(&commands, opts)
+    let optimize_once = |d: &str| {
+        let commands = parse_path_data(d);
+        collapse_repeated_commands(&stringify_optimized(&commands, opts))
+    };
+
+    // Each pass picks the shortest form per segment without knowing which command letters the
+    // final collapse can drop, so a second pass sometimes finds a shorter result. Repeat until
+    // it stops shrinking (this also makes the output idempotent).
+    let mut best = optimize_once(d);
+    for _ in 0..3 {
+        let next = optimize_once(&best);
+        if next.len() >= best.len() {
+            break;
+        }
+        best = next;
+    }
+    best
+}
+
+/// Drops command letters that repeat the previous command (`l1 1l2 2` → `l1 1 2 2`), including
+/// the implicit lineto after a moveto (`M0 0L1 1` → `M0 0 1 1`).
+fn collapse_repeated_commands(d: &str) -> String {
+    let mut out = String::with_capacity(d.len());
+    // The command a bare list of numbers would continue.
+    let mut implied: Option<char> = None;
+    let mut rest = d;
+
+    while let Some(cmd) = rest.chars().next() {
+        let args_end = rest[cmd.len_utf8()..]
+            .find(|c: char| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E'))
+            .map_or(rest.len(), |i| i + cmd.len_utf8());
+        let args = &rest[cmd.len_utf8()..args_end];
+        rest = &rest[args_end..];
+
+        if !cmd.is_ascii_alphabetic() {
+            // Not a command letter (should not happen for our own output): copy through.
+            out.push(cmd);
+            out.push_str(args);
+            continue;
+        }
+
+        if implied == Some(cmd) && !args.is_empty() && !matches!(cmd, 'z' | 'Z') {
+            append_fragment(&mut out, args);
+        } else {
+            out.push(cmd);
+            out.push_str(args);
+        }
+
+        implied = match cmd {
+            'M' => Some('L'),
+            'm' => Some('l'),
+            'z' | 'Z' => None,
+            other => Some(other),
+        };
+    }
+
+    out
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +129,10 @@ fn parse_path_data(d: &str) -> Vec<Command> {
     // Actually we don't need to track prev control point during parsing if we just convert rel->abs.
     // Rel just adds to cur_x/cur_y.
 
+    // Start of the current subpath: where Z/z returns the pen to.
+    let mut start_x = 0.0;
+    let mut start_y = 0.0;
+
     let mut commands = Vec::new();
 
     // Reuse the lexer logic from previous step efficiently
@@ -107,22 +166,26 @@ fn parse_path_data(d: &str) -> Vec<Command> {
         current_cmd_char = Some(cmd_char);
 
         match cmd_char {
+            // Only the first pair after M/m is a move; further pairs are implicit L/l, which
+            // the next loop iteration handles through `current_cmd_char`.
             'M' => {
-                while let (Some(x), Some(y)) = (lexer.read_number(), lexer.read_number()) {
+                if let (Some(x), Some(y)) = (lexer.read_number(), lexer.read_number()) {
                     commands.push(Command::Move(x, y));
                     cur_x = x;
                     cur_y = y;
-                    current_cmd_char = Some('L'); // Subsequent are Line
+                    start_x = x;
+                    start_y = y;
                 }
             }
             'm' => {
-                while let (Some(dx), Some(dy)) = (lexer.read_number(), lexer.read_number()) {
+                if let (Some(dx), Some(dy)) = (lexer.read_number(), lexer.read_number()) {
                     let nx = cur_x + dx;
                     let ny = cur_y + dy;
                     commands.push(Command::Move(nx, ny));
                     cur_x = nx;
                     cur_y = ny;
-                    current_cmd_char = Some('l');
+                    start_x = nx;
+                    start_y = ny;
                 }
             }
             'L' => {
@@ -169,11 +232,9 @@ fn parse_path_data(d: &str) -> Vec<Command> {
             }
             'Z' | 'z' => {
                 commands.push(Command::Close);
-                // No args.
-                // Need start point of subpath? For Z calculation?
-                // Z closes to most recent Move.
-                // But for next command, pos is subpath start.
-                // Tracking subpath start is needed for correct pen pos after Z.
+                // Closing returns the pen to the start of the subpath.
+                cur_x = start_x;
+                cur_y = start_y;
             }
             'C' => {
                 while let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) = (
@@ -372,26 +433,11 @@ fn parse_path_data(d: &str) -> Vec<Command> {
         }
     }
 
-    // Fix Close Z/z position tracking
-    // Parsing Z should implicitly move pen to start of subpath.
-    // For exact tracking we need to store start_x/y of last Move.
-    // Simplifying for now - Z does not produce coords.
-
     commands
 }
 
 fn format_num(n: f64, p: usize) -> String {
-    let factor = 10u32.pow(p as u32) as f64;
-    let rounded = (n * factor).round() / factor;
-    // Remove leading zeros etc.
-    let s = rounded.to_string();
-    if s.starts_with("0.") {
-        s[1..].to_string()
-    } else if s.starts_with("-0.") {
-        format!("-{}", &s[2..])
-    } else {
-        s
-    }
+    crate::plugins::util::format_number(n, p, true)
 }
 
 fn needs_separator(prev: char, next: char) -> bool {
@@ -859,7 +905,7 @@ mod tests {
     fn test_optimize_line_run_after_move() {
         let input = "M2 2L10 10L18 2";
         let out = optimize_path_data(input, &ConvertPathData::default());
-        assert_eq!(out, "M2 2l8 8l8-8");
+        assert_eq!(out, "M2 2l8 8 8-8");
     }
 
     #[test]
@@ -874,5 +920,48 @@ mod tests {
             "Output was: {}",
             out
         );
+    }
+
+    fn optimize(d: &str) -> String {
+        optimize_path_data(d, &ConvertPathData::default())
+    }
+
+    #[test]
+    fn test_implicit_lineto_after_moveto() {
+        // Extra pairs after M/m are line segments, not moves.
+        assert_eq!(optimize("M10 10 20 20 30 10"), "M10 10l10 10 10-10");
+        assert_eq!(optimize("m10 10 5 5 5 -5"), "M10 10l5 5 5-5");
+    }
+
+    #[test]
+    fn test_close_returns_to_subpath_start() {
+        // After z the pen is back at (10, 10), so m5 5 lands on (15, 15).
+        assert_eq!(optimize("M10 10 l5 0 z m5 5 l1 1"), "M10 10h5zm5 5 1 1");
+        assert_eq!(optimize("M10 10 l5 0 z M15 15 l1 1"), "M10 10h5zm5 5 1 1");
+    }
+
+    #[test]
+    fn test_collapse_repeated_commands() {
+        assert_eq!(collapse_repeated_commands("l1 1l2 2"), "l1 1 2 2");
+        assert_eq!(collapse_repeated_commands("M0 0L1 1"), "M0 0 1 1");
+        assert_eq!(collapse_repeated_commands("m0 0l1 1l-2-2"), "m0 0 1 1-2-2");
+        assert_eq!(collapse_repeated_commands("h1h.5"), "h1 .5");
+        assert_eq!(collapse_repeated_commands("h1.5h.5"), "h1.5 .5");
+        assert_eq!(collapse_repeated_commands("zzm1 1"), "zzm1 1");
+        assert_eq!(collapse_repeated_commands("M1e2 1E-2L3 3"), "M1e2 1E-2 3 3");
+    }
+
+    #[test]
+    fn test_output_is_idempotent() {
+        for d in [
+            "M10 10 20 20 30 10",
+            "M10 10 l5 0 z m5 5 l1 1",
+            "M0 0L10 0L10 10Z L 5 5",
+            "M1e-5 2E2L-.5-.5 1.5e2 3e-2Z",
+            "M0 0C1 1 2 2 3 3S5 5 6 6Q7 7 8 8T9 9A1 1 0 0 1 10 10",
+        ] {
+            let once = optimize(d);
+            assert_eq!(optimize(&once), once, "not idempotent for {d}");
+        }
     }
 }

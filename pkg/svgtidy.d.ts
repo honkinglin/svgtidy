@@ -2,12 +2,12 @@
 /* eslint-disable */
 
 export interface OptimizeOptions {
-  /** Numeric precision (number of decimal places). Defaults to 3. */
-  precision?: number;
-  /** Plugins to turn on, including ones that are off by default (e.g. "mergePaths"). */
-  enable?: string[];
-  /** Plugins to turn off (e.g. "removeTitle"). */
-  disable?: string[];
+    /** Numeric precision (number of decimal places). Defaults to 3. */
+    precision?: number;
+    /** Plugins to turn on, including ones that are off by default (e.g. "mergePaths"). */
+    enable?: string[];
+    /** Plugins to turn off (e.g. "removeTitle"). */
+    disable?: string[];
 }
 
 /**
@@ -15,5 +15,3 @@ export interface OptimizeOptions {
  * Throws if the options are invalid (for example an unknown plugin name).
  */
 export function optimize(svg: string, options?: OptimizeOptions): string;
-
-

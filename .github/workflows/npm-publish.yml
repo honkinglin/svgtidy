@@ -35,6 +35,10 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
+      # Trusted publishing (OIDC, no token) needs npm >= 11.5.1; Node 22 ships npm 10.
+      - name: Update npm
+        run: npm install -g npm@^11.5.1
+
       - name: Check if version exists on NPM
         id: check-publish
         run: |
@@ -85,6 +89,10 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
+      # Trusted publishing (OIDC, no token) needs npm >= 11.5.1; Node 22 ships npm 10.
+      - name: Update npm
+        run: npm install -g npm@^11.5.1
+
       - name: Update Dependency
         run: |
           WASM_VERSION="${{ needs.publish-wasm.outputs.wasm_version }}"
@@ -92,15 +100,18 @@ jobs:
           cd npm/${{ matrix.package }}
           npm pkg set dependencies.svgtidy="^$WASM_VERSION"
 
+      # Resolve fresh instead of from npm/package-lock.json: a lockfile written on another
+      # platform leaves out Linux-only optional packages (npm/cli#4828, e.g. rollup's native
+      # binary), and the svgtidy version published above is newer than the one it pins.
       - name: Install dependencies
         run: |
-          cd npm/${{ matrix.package }}
-          npm install
+          cd npm
+          npm install --no-package-lock -w ${{ matrix.package }}
 
       - name: Build
         run: |
-          cd npm/${{ matrix.package }}
-          npm run build
+          cd npm
+          npm run build -w ${{ matrix.package }}
 
       - name: Check Publish Needed
         id: check

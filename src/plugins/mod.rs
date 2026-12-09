@@ -54,6 +54,7 @@ pub mod remove_empty_containers;
 pub mod remove_non_inheritable_group_attrs;
 pub mod remove_unused_ns;
 pub mod sort_defs_children;
+pub mod util;
 
 pub use cleanup_attrs::CleanupAttrs;
 pub use cleanup_enable_background::CleanupEnableBackground;

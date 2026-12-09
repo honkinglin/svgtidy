@@ -1,4 +1,4 @@
-use crate::plugins::collections::{find_used_ids, node_has_used_id};
+use crate::plugins::collections::{find_external_ids, find_used_ids, node_has_used_id};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::HashSet;
@@ -11,6 +11,8 @@ impl Plugin for RemoveUselessDefs {
         for node in &doc.root {
             find_used_ids(node, &mut used_ids);
         }
+        // Symbols with ids may be used from other files (sprite sheets).
+        find_external_ids(&doc.root, &mut used_ids);
 
         remove_useless_defs_in_nodes(&mut doc.root, &used_ids);
     }
@@ -24,8 +26,11 @@ fn remove_useless_defs_in_nodes(nodes: &mut Vec<Node>, used_ids: &HashSet<String
 
             // If there is ANY defs element, filter its children now (mutable access)
             if elem.name == "defs" {
-                elem.children.retain(|child| {
-                    matches!(child, Node::Element(_)) && node_has_used_id(child, used_ids)
+                elem.children.retain(|child| match child {
+                    // A stylesheet or script in <defs> still applies to the whole document.
+                    Node::Element(c) if matches!(c.name.as_str(), "style" | "script") => true,
+                    Node::Element(_) => node_has_used_id(child, used_ids),
+                    _ => false,
                 });
             }
         }
@@ -59,6 +64,26 @@ mod tests {
         let output = printer::print(&doc);
 
         assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn test_keep_style_and_script_in_defs() {
+        let input = "<svg><defs><style>.a{fill:red}</style><script>x()</script><rect id=\"unused\"/></defs><rect class=\"a\"/></svg>";
+        let expected = "<svg><defs><style>.a{fill:red}</style><script>x()</script></defs><rect class=\"a\"/></svg>";
+
+        let mut doc = parser::parse(input).unwrap();
+        RemoveUselessDefs.apply(&mut doc);
+        assert_eq!(printer::print(&doc), expected);
+    }
+
+    #[test]
+    fn test_keep_symbols_with_ids_for_sprite_sheets() {
+        let input = "<svg><defs><symbol id=\"icon-home\"><path/></symbol><symbol><path/></symbol></defs></svg>";
+        let expected = "<svg><defs><symbol id=\"icon-home\"><path/></symbol></defs></svg>";
+
+        let mut doc = parser::parse(input).unwrap();
+        RemoveUselessDefs.apply(&mut doc);
+        assert_eq!(printer::print(&doc), expected);
     }
 
     #[test]
