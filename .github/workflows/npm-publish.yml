@@ -36,6 +36,10 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
+      # Trusted publishing (OIDC, no token) needs npm >= 11.5.1; Node 22 ships npm 10.
+      - name: Update npm
+        run: npm install -g npm@^11.5.1
+
       - name: Check if version exists on NPM
         id: check-publish
         run: |
@@ -65,13 +69,8 @@ jobs:
         if: steps.check-publish.outputs.published == 'true'
         run: ./scripts/build-pkg.sh
 
-      # Publishes with the NPM_TOKEN secret (granular access token). Node 22's
-      # bundled npm 10 does not attempt OIDC, so the token is always used;
-      # id-token: write is still needed for --provenance.
-      - name: Publish to NPM
+      - name: Publish to NPM (OIDC)
         if: steps.check-publish.outputs.published == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           cd pkg
           npm publish --provenance
@@ -90,6 +89,10 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+
+      # Trusted publishing (OIDC, no token) needs npm >= 11.5.1; Node 22 ships npm 10.
+      - name: Update npm
+        run: npm install -g npm@^11.5.1
 
       - name: Update Dependency
         run: |
@@ -123,10 +126,8 @@ jobs:
              echo "published=true" >> $GITHUB_OUTPUT
           fi
 
-      - name: Publish
+      - name: Publish (OIDC)
         if: steps.check.outputs.published == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           cd npm/${{ matrix.package }}
           npm publish --provenance
