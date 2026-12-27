@@ -17,6 +17,12 @@
   ],
   "author": "Kyrie Lin",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/honkinglin/svgtidy.git",
+    "directory": "npm/svgtidy-loader"
+  },
+  "homepage": "https://github.com/honkinglin/svgtidy#readme",
   "dependencies": {
     "svgtidy": "^0.1.6"
   },

@@ -79,6 +79,7 @@ jobs:
     needs: publish-wasm
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         package: [vite-plugin-svgtidy, svgtidy-loader]
     steps:
@@ -93,6 +94,20 @@ jobs:
       # Trusted publishing (OIDC, no token) needs npm >= 11.5.1; Node 22 ships npm 10.
       - name: Update npm
         run: npm install -g npm@^11.5.1
+
+      # A version published by the job above can take a minute or two to become installable.
+      - name: Wait for svgtidy on NPM
+        run: |
+          WASM_VERSION="${{ needs.publish-wasm.outputs.wasm_version }}"
+          for i in $(seq 1 60); do
+            if npm view "svgtidy@$WASM_VERSION" version --prefer-online >/dev/null 2>&1; then
+              echo "svgtidy@$WASM_VERSION is available"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::svgtidy@$WASM_VERSION did not appear on npm within 5 minutes"
+          exit 1
 
       - name: Update Dependency
         run: |
