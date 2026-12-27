@@ -189,16 +189,16 @@ Options:
 
 ### Build WASM locally
 
-To build the WASM package for the JS test scripts:
+The JS test scripts use the package in `pkg/`. After changing Rust code, rebuild it with:
 
 ```bash
-wasm-pack build --target bundler --out-dir npm/svgtidy-wasm
+./scripts/build-pkg.sh
 ```
 
 ### Running Tests
 
 - **Rust**: `cargo test`
-- **JS/WASM**: `cd npm && npm run test:suite`
+- **JS/WASM**: `npm --prefix npm test`
 
 ### Refreshing pkg
 
@@ -208,7 +208,7 @@ Regenerate the checked-in npm package with:
 ./scripts/build-pkg.sh
 ```
 
-The script builds the bundler target into `pkg/` and a Node.js target into `pkg/node/`, adds an `exports` map that picks the Node build under Node, and removes the `.gitignore` files `wasm-pack` creates so `pkg/` stays tracked in git. CI fails if `pkg/` is out of date.
+The script builds the bundler target into `pkg/` and a Node.js target into `pkg/node/`, adds an `exports` map that picks the Node build under Node, and removes the `.gitignore` files `wasm-pack` creates so `pkg/` stays tracked in git. CI rebuilds `pkg/` and runs the JS tests against it, but does not check that the committed copy is up to date, so remember to commit it.
 
 ### Comparing Against SVGO
 

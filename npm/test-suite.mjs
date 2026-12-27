@@ -1,14 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import * as bindings from './svgtidy-wasm/svgtidy_bg.js';
+import * as bindings from '../pkg/svgtidy_bg.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testCasesDir = path.join(__dirname, '../test-cases');
 
 async function initWasm() {
     console.log("🔄 Initializing WASM...");
-    const wasmPath = new URL('./svgtidy-wasm/svgtidy_bg.wasm', import.meta.url);
+    const wasmPath = new URL('../pkg/svgtidy_bg.wasm', import.meta.url);
     const wasmBuffer = fs.readFileSync(wasmPath);
     const wasmModule = await WebAssembly.compile(wasmBuffer);
     const wasmInstance = await WebAssembly.instantiate(wasmModule, {

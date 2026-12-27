@@ -2,8 +2,10 @@
   "name": "svgtidy-npm-root",
   "private": true,
   "scripts": {
+    "test": "npm run test:wasm && npm run test:suite && npm run test:pkg",
     "test:wasm": "node test-wasm.mjs",
     "test:suite": "node test-suite.mjs",
+    "test:pkg": "node test-pkg.mjs",
     "compare:svgo": "node compare-svgo.mjs"
   },
   "workspaces": [

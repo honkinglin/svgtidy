@@ -27,7 +27,8 @@ The promise "without affecting rendering" has to be checked by machines, not by 
 - **Replace `xmlparser`**, which is no longer maintained, with a maintained tokenizer (for
   example `quick-xml`), keeping entity and namespace handling covered by tests.
 - **Reproducible releases.** `pkg/*.wasm` cannot match byte for byte between macOS and the Linux
-  CI runner (wasm-bindgen embeds its own build id; dependency paths are embedded too). Either
+  CI runner (wasm-bindgen embeds its own build id; dependency paths are embedded too), so CI tests a fresh
+  build but does not notice when the committed `pkg/` is stale. Either
   stop committing the `.wasm` files and build them only in CI, or compare everything in `pkg/`
   except the binaries. Then add release automation (for example release-please) driven by
   `CHANGELOG.md`.

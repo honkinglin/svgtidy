@@ -1,11 +1,11 @@
-import * as bindings from './svgtidy-wasm/svgtidy_bg.js';
+import * as bindings from '../pkg/svgtidy_bg.js';
 import fs from 'fs';
 
 async function testWasm() {
     console.log("🧪 Testing WASM Core (Manual Node.js Instantiation)...");
 
     // Read the WASM file
-    const wasmPath = new URL('./svgtidy-wasm/svgtidy_bg.wasm', import.meta.url);
+    const wasmPath = new URL('../pkg/svgtidy_bg.wasm', import.meta.url);
     const wasmBuffer = fs.readFileSync(wasmPath);
 
     // Instantiate directly
