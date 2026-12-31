@@ -1,4 +1,4 @@
-use crate::plugins::util::has_animation_child;
+use crate::plugins::util::{has_animation_child, has_element};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 
@@ -6,6 +6,10 @@ pub struct MoveElemsAttrsToGroup;
 
 impl Plugin for MoveElemsAttrsToGroup {
     fn apply(&self, doc: &mut Document) {
+        // A rule for the group or the child could win over an attribute at its new place.
+        if has_element(&doc.root, "style") {
+            return;
+        }
         process_nodes(&mut doc.root);
     }
 }

@@ -1,4 +1,6 @@
-use crate::plugins::util::{animated_ids, selectors_depend_on_structure, stylesheet_selectors};
+use crate::plugins::util::{
+    animated_ids, selectors_depend_on_names, selectors_depend_on_structure, stylesheet_selectors,
+};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::HashSet;
@@ -7,12 +9,16 @@ pub struct CollapseGroups;
 
 impl Plugin for CollapseGroups {
     fn apply(&self, doc: &mut Document) {
-        if selectors_depend_on_structure(&stylesheet_selectors(&doc.root)) {
+        let selectors = stylesheet_selectors(&doc.root);
+        if selectors_depend_on_structure(&selectors)
+            || selectors_depend_on_names(&selectors, &["g", "*"])
+        {
             return;
         }
         let context = Context {
             animated: animated_ids(&doc.root),
             clip_path_uses: clip_path_has_use(&doc.root, false),
+            id_selectors: selectors.contains('#'),
         };
         // Pass "svg" as logical parent of roots
         collapse_groups_in_nodes(&mut doc.root, "svg", &context);
@@ -23,6 +29,8 @@ struct Context {
     animated: HashSet<String>,
     /// Some `<clipPath>` contains a `<use>`, which must not refer to a group.
     clip_path_uses: bool,
+    /// `#a path` would not match anymore with the id on the path.
+    id_selectors: bool,
 }
 
 fn clip_path_has_use(nodes: &[Node], in_clip_path: bool) -> bool {
@@ -80,7 +88,10 @@ fn can_unwrap_group(elem: &crate::tree::Element) -> bool {
 
 fn can_move_group_id_to_child(elem: &crate::tree::Element, context: &Context) -> bool {
     let is_animated = |id: &String| context.animated.contains(id);
-    if context.clip_path_uses || elem.attributes.get("id").is_some_and(is_animated) {
+    if context.clip_path_uses
+        || context.id_selectors
+        || elem.attributes.get("id").is_some_and(is_animated)
+    {
         return false;
     }
 

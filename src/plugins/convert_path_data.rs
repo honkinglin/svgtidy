@@ -1,4 +1,4 @@
-use crate::plugins::util::{format_number, round_to, NumberLexer};
+use crate::plugins::util::{extra_decimals, format_number, round_to, NumberLexer, Scales};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 
@@ -19,20 +19,26 @@ impl Default for ConvertPathData {
 
 impl Plugin for ConvertPathData {
     fn apply(&self, doc: &mut Document) {
-        process_paths(&mut doc.root, self);
+        let scales = Scales::collect(&doc.root);
+        process_paths(&mut doc.root, self, &scales, 1.0);
     }
 }
 
-fn process_paths(nodes: &mut Vec<Node>, opts: &ConvertPathData) {
+fn process_paths(nodes: &mut Vec<Node>, opts: &ConvertPathData, scales: &Scales, parent: f64) {
     for node in nodes {
         if let Node::Element(elem) = node {
+            let scale = scales.of(elem, parent);
             if elem.name == "path" {
+                let opts = &ConvertPathData {
+                    float_precision: opts.float_precision + extra_decimals(scale),
+                    leading_zero: opts.leading_zero,
+                };
                 if let Some(d) = elem.attributes.get_mut("d") {
                     let new_d = optimize_path_data(d, opts);
                     *d = new_d;
                 }
             }
-            process_paths(&mut elem.children, opts);
+            process_paths(&mut elem.children, opts, scales, scale);
         }
     }
 }

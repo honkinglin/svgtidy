@@ -1,3 +1,4 @@
+use crate::plugins::util::{selectors_depend_on_siblings, stylesheet_selectors};
 use crate::plugins::{
     CleanupAttrs, CleanupEnableBackground, CleanupIds, CleanupListOfValues, CleanupNumericValues,
     CollapseGroups, ConvertColors, ConvertEllipseToCircle, ConvertOneStopGradients,
@@ -284,11 +285,17 @@ struct DocumentFeatures {
     has_style_element: bool,
     has_style_attr: bool,
     has_enable_background: bool,
+    /// A stylesheet selects elements by their position among their siblings.
+    selects_by_position: bool,
 }
 
 fn document_features(doc: &Document) -> DocumentFeatures {
     let mut features = DocumentFeatures::default();
     collect_document_features(&doc.root, &mut features);
+    if features.has_style_element {
+        features.selects_by_position =
+            selectors_depend_on_siblings(&stylesheet_selectors(&doc.root));
+    }
     features
 }
 
@@ -313,6 +320,26 @@ fn collect_document_features(nodes: &[crate::tree::Node], features: &mut Documen
 }
 
 fn should_run_plugin(name: &str, features: &DocumentFeatures) -> bool {
+    // These remove or reorder elements, so others would change their position.
+    let changes_positions = matches!(
+        name,
+        "removeTitle"
+            | "removeDesc"
+            | "removeMetadata"
+            | "removeEditorsNSData"
+            | "mergeStyles"
+            | "removeHiddenElems"
+            | "removeEmptyText"
+            | "removeUselessDefs"
+            | "removeEmptyContainers"
+            | "convertOneStopGradients"
+            | "mergePaths"
+            | "sortDefsChildren"
+    );
+    if changes_positions && features.selects_by_position {
+        return false;
+    }
+
     match name {
         "mergeStyles" => features.has_style_element,
         "inlineStyles" => features.has_style_element,
@@ -378,7 +405,8 @@ fn build_plugin(name: &str, precision: usize) -> Box<dyn Plugin> {
         }),
         "convertTransform" => Box::new(ConvertTransform {
             float_precision: precision,
-            deg_precision: precision,
+            // An angle acts like a factor, see `linear_precision`.
+            deg_precision: precision.max(2),
             ..Default::default()
         }),
         "cleanupNumericValues" => Box::new(CleanupNumericValues {

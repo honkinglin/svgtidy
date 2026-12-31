@@ -45,10 +45,12 @@ optimize(svg, {
   precision: 2,                // decimal places (default: 3)
   disable: ['removeTitle'],    // turn plugins off
   enable: ['mergePaths'],      // turn on plugins that are off by default
+  pretty: true,                // indent the output
+  strict: true,                // throw if the SVG is not valid XML
 });
 ```
 
-Invalid XML is returned unchanged; invalid options (such as an unknown plugin name) throw.
+Invalid XML is returned unchanged unless `strict` is set; invalid options (such as an unknown option or plugin name) throw.
 The package works in bundlers, browsers and Node.js (a Node build is picked automatically).
 
 ### 🦀 CLI (Command Line)

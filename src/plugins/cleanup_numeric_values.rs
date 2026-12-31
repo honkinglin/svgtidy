@@ -1,3 +1,4 @@
+use crate::plugins::util::{extra_decimals, Scales};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
 
@@ -19,20 +20,27 @@ impl Default for CleanupNumericValues {
 
 impl Plugin for CleanupNumericValues {
     fn apply(&self, doc: &mut Document) {
-        cleanup_numeric_in_nodes(&mut doc.root, self);
+        let scales = Scales::collect(&doc.root);
+        cleanup_numeric_in_nodes(&mut doc.root, self, &scales, 1.0);
     }
 }
 
-fn cleanup_numeric_in_nodes(nodes: &mut Vec<Node>, opts: &CleanupNumericValues) {
+fn cleanup_numeric_in_nodes(
+    nodes: &mut Vec<Node>,
+    opts: &CleanupNumericValues,
+    scales: &Scales,
+    parent: f64,
+) {
     for node in nodes {
         if let Node::Element(elem) = node {
-            cleanup_element_numeric(elem, opts);
-            cleanup_numeric_in_nodes(&mut elem.children, opts);
+            let scale = scales.of(elem, parent);
+            cleanup_element_numeric(elem, opts, extra_decimals(scale));
+            cleanup_numeric_in_nodes(&mut elem.children, opts, scales, scale);
         }
     }
 }
 
-fn cleanup_element_numeric(elem: &mut Element, opts: &CleanupNumericValues) {
+fn cleanup_element_numeric(elem: &mut Element, opts: &CleanupNumericValues, extra: usize) {
     // List of attributes to check
     let numeric_attrs = [
         "x",
@@ -62,13 +70,13 @@ fn cleanup_element_numeric(elem: &mut Element, opts: &CleanupNumericValues) {
             if !is_length && val.trim().ends_with("px") {
                 continue;
             }
-            let new_val = cleanup_number(val, opts);
+            let new_val = cleanup_number(val, opts, if is_length { extra } else { 0 });
             *val = new_val;
         }
     }
 }
 
-fn cleanup_number(val: &str, opts: &CleanupNumericValues) -> String {
+fn cleanup_number(val: &str, opts: &CleanupNumericValues, extra: usize) -> String {
     // 1. Remove px
     let mut clean_val = val.trim();
     if opts.remove_px && clean_val.ends_with("px") {
@@ -78,7 +86,11 @@ fn cleanup_number(val: &str, opts: &CleanupNumericValues) -> String {
     // 2. Parse number
     if let Ok(num) = clean_val.parse::<f64>() {
         // 3. Round and format (0.5 -> .5 when leading_zero is set)
-        return crate::plugins::util::format_number(num, opts.float_precision, opts.leading_zero);
+        return crate::plugins::util::format_number(
+            num,
+            opts.float_precision + extra,
+            opts.leading_zero,
+        );
     }
 
     // Fallback if parse fails (e.g. lists, percentages if parser failed)

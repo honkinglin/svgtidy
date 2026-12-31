@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.1
+
+The Vite plugin and the webpack loader are released as 0.3.0 with this version. Their 0.2.0 still
+uses svgtidy 0.1.6, so everything listed under 0.2.0 below, including `removeDimensions` being off
+by default, is new for them too.
+
+### Fixed
+
+- `convertTransform`: small scale factors were rounded to 0 or lost digits, most of all with a low
+  `precision` ([#3](https://github.com/honkinglin/svgtidy/issues/3)).
+- Coordinates in content magnified by a transform keep more decimals, one for each factor of ten
+  ([#4](https://github.com/honkinglin/svgtidy/issues/4)).
+- With a stylesheet in the file ([#6](https://github.com/honkinglin/svgtidy/issues/6)): groups
+  that `g path` or `#id path` select are kept, elements are not removed when a selector depends
+  on their position (`:nth-child`, `+`, ...), and attributes are not moved between groups and
+  elements.
+- A namespace declaration whose value starts with `javascript:` was removed as a script.
+
+### Added
+
+- JavaScript: the options `pretty` and `strict`; `strict` throws on invalid input instead of
+  returning it unchanged ([#8](https://github.com/honkinglin/svgtidy/issues/8)).
+
+### Changed
+
+- JavaScript: unknown option names throw. Before, `optimize(svg, { precison: 2 })` ignored the
+  typo.
+
 ## 0.2.0
 
 Every change is now checked by rendering about 850 SVGs before and after optimizing. Running the

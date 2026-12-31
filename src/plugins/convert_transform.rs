@@ -1,4 +1,4 @@
-use crate::plugins::util::{round_to, NumberLexer};
+use crate::plugins::util::{extra_decimals, round_to, NumberLexer, Scales};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::f64::consts::PI;
@@ -18,23 +18,43 @@ impl Default for ConvertTransform {
 }
 
 impl ConvertTransform {
-    /// Decimals for the scale and skew parts of a matrix. They are multiplied with coordinates,
-    /// so an error in them grows with the size of the drawing.
-    fn linear_precision(&self) -> usize {
-        self.float_precision + 2
+    /// Decimals for one column of the scale and skew parts of a matrix. They are multiplied with
+    /// coordinates, so an error in them grows with the size of the drawing: small factors get as
+    /// many significant digits as large ones, and never become 0.
+    fn linear_precision(&self, x: f64, y: f64) -> usize {
+        let decimals = self.float_precision + 2;
+        let largest = x.abs().max(y.abs());
+        if largest == 0.0 || !largest.is_finite() {
+            return decimals;
+        }
+        let significant_digits = decimals.max(4) as i32;
+        let needed = significant_digits - 1 - largest.log10().floor() as i32;
+        decimals.max(needed.max(0) as usize)
     }
 }
 
 impl Plugin for ConvertTransform {
     fn apply(&self, doc: &mut Document) {
-        process_transforms(&mut doc.root, self);
+        let scales = Scales::collect(&doc.root);
+        process_transforms(&mut doc.root, self, &scales, 1.0);
     }
 }
 
-fn process_transforms(nodes: &mut Vec<Node>, opts: &ConvertTransform) {
+fn process_transforms(
+    nodes: &mut Vec<Node>,
+    opts: &ConvertTransform,
+    scales: &Scales,
+    parent: f64,
+) {
     for node in nodes {
         if let Node::Element(elem) = node {
+            let scale = scales.of(elem, parent);
             if let Some(t) = elem.attributes.get_mut("transform") {
+                // Offsets are only magnified by the transforms further out.
+                let opts = &ConvertTransform {
+                    float_precision: opts.float_precision + extra_decimals(parent),
+                    deg_precision: opts.deg_precision,
+                };
                 let new_t = optimize_transform(t, opts);
                 if new_t.is_empty() {
                     elem.attributes.shift_remove("transform"); // Remove if identity/empty
@@ -42,7 +62,7 @@ fn process_transforms(nodes: &mut Vec<Node>, opts: &ConvertTransform) {
                     *t = new_t;
                 }
             }
-            process_transforms(&mut elem.children, opts);
+            process_transforms(&mut elem.children, opts, scales, scale);
         }
     }
 }
@@ -172,13 +192,14 @@ fn optimize_transform_combined(transform_str: &str, opts: &ConvertTransform) -> 
     // 3. Decompose / Stringify
     // Classify what will be written: rounding can turn the matrix into a simpler one.
     let exact = combined;
-    let linear = |n| round_to(n, opts.linear_precision());
+    let p1 = opts.linear_precision(exact.a, exact.b);
+    let p2 = opts.linear_precision(exact.c, exact.d);
     let offset = |n| round_to(n, opts.float_precision);
     let combined = Matrix {
-        a: linear(exact.a),
-        b: linear(exact.b),
-        c: linear(exact.c),
-        d: linear(exact.d),
+        a: round_to(exact.a, p1),
+        b: round_to(exact.b, p1),
+        c: round_to(exact.c, p2),
+        d: round_to(exact.d, p2),
         e: offset(exact.e),
         f: offset(exact.f),
     };
@@ -206,25 +227,22 @@ fn optimize_transform_combined(transform_str: &str, opts: &ConvertTransform) -> 
         && is_approx(combined.e, 0.0)
         && is_approx(combined.f, 0.0)
     {
-        if (combined.a - combined.d).abs() < f64::EPSILON {
-            return Some(format!(
-                "scale({})",
-                format_num(combined.a, opts.linear_precision())
-            ));
+        if combined.a == combined.d {
+            return Some(format!("scale({})", format_num(combined.a, p1)));
         }
         return Some(format!(
             "scale({} {})",
-            format_num(combined.a, opts.linear_precision()),
-            format_num(combined.d, opts.linear_precision())
+            format_num(combined.a, p1),
+            format_num(combined.d, p2)
         ));
     }
 
     let matrix = format!(
         "matrix({} {} {} {} {} {})",
-        format_num(combined.a, opts.linear_precision()),
-        format_num(combined.b, opts.linear_precision()),
-        format_num(combined.c, opts.linear_precision()),
-        format_num(combined.d, opts.linear_precision()),
+        format_num(combined.a, p1),
+        format_num(combined.b, p1),
+        format_num(combined.c, p2),
+        format_num(combined.d, p2),
         format_num(combined.e, opts.float_precision),
         format_num(combined.f, opts.float_precision)
     );
@@ -251,6 +269,17 @@ fn is_identity(m: &Matrix) -> bool {
 
 fn format_num(n: f64, p: usize) -> String {
     crate::plugins::util::format_number(n, p, true)
+}
+
+/// How much a transform list magnifies at most; 1 if it is invalid and has no effect.
+pub(crate) fn transform_scale(transform: &str) -> f64 {
+    let Some(matrices) = parse_transform(transform) else {
+        return 1.0;
+    };
+    let m = matrices
+        .iter()
+        .fold(Matrix::identity(), |combined, m| combined.multiply(m));
+    m.a.hypot(m.b).max(m.c.hypot(m.d))
 }
 
 /// Parses a transform list, or returns `None` if it has a syntax error.

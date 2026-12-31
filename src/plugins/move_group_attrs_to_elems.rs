@@ -1,4 +1,4 @@
-use crate::plugins::util::animated_ids;
+use crate::plugins::util::{animated_ids, has_element};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
 use std::collections::HashSet;
@@ -10,6 +10,10 @@ pub struct MoveGroupAttrsToElems;
 
 impl Plugin for MoveGroupAttrsToElems {
     fn apply(&self, doc: &mut Document) {
+        // A rule for the group or the child could win over an attribute at its new place.
+        if has_element(&doc.root, "style") {
+            return;
+        }
         let animated = animated_ids(&doc.root);
         process_nodes(&mut doc.root, &animated);
     }

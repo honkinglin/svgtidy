@@ -246,6 +246,9 @@ pub fn parse(text: &str) -> Result<Document, String> {
     if let Some(open) = element_stack.last() {
         return Err(format!("Unclosed element <{}>", open.name));
     }
+    if !has_root {
+        return Err("There is no root element".to_string());
+    }
 
     Ok(doc)
 }
@@ -419,6 +422,8 @@ mod tests {
     #[test]
     fn test_parse_rejects_malformed_input() {
         for input in [
+            "",
+            "<!-- a -->",
             "<svg/>text",
             "<svg/><svg/>",
             "<svg a=1/>",

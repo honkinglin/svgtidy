@@ -8,10 +8,17 @@ export interface OptimizeOptions {
     enable?: string[];
     /** Plugins to turn off (e.g. "removeTitle"). */
     disable?: string[];
+    /** Indent the output instead of writing it on one line. Defaults to false. */
+    pretty?: boolean;
+    /**
+     * Throw if the input is not a valid SVG document, with the reason and its position, instead of
+     * returning it unchanged. Defaults to false.
+     */
+    strict?: boolean;
 }
 
 /**
- * Optimizes an SVG string. If the input is not valid XML it is returned unchanged.
- * Throws if the options are invalid (for example an unknown plugin name).
+ * Optimizes an SVG string. If the input is not valid XML it is returned unchanged, unless
+ * `strict` is set. Throws if the options are invalid (for example an unknown plugin name).
  */
 export function optimize(svg: string, options?: OptimizeOptions): string;

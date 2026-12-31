@@ -1,7 +1,8 @@
 //! Helpers shared by several plugins.
 
+use crate::plugins::convert_transform::transform_scale;
 use crate::tree::{Element, Node};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Beyond this many decimal places an `f64` carries no more information, so rounding is skipped.
 const MAX_PRECISION: usize = 15;
@@ -310,6 +311,72 @@ pub fn selectors_depend_on_names(selectors: &str, names: &[&str]) -> bool {
         || selectors
             .split(|c: char| c.is_whitespace() || matches!(c, ',' | '>' | '+' | '~' | '.' | '#'))
             .any(|word| names.contains(&word))
+}
+
+/// True if removing or adding an element may change which of its siblings a stylesheet selects.
+pub fn selectors_depend_on_siblings(selectors: &str) -> bool {
+    let pseudo_classes = [":first", ":last", ":nth", ":only", ":empty", ":has("];
+    selectors.contains(['+', '~']) || pseudo_classes.iter().any(|name| selectors.contains(name))
+}
+
+/// How much elements are magnified by the transforms on them, around them, and on the `<use>`
+/// elements that show them. Coordinates in a magnified element need more decimals.
+pub struct Scales {
+    uses: HashMap<String, f64>,
+}
+
+impl Scales {
+    pub fn collect(nodes: &[Node]) -> Self {
+        let mut scales = Self {
+            uses: HashMap::new(),
+        };
+        // Another round for each level of `<use>` inside of used content, within reason.
+        for _ in 0..3 {
+            let mut uses = HashMap::new();
+            scales.visit(nodes, 1.0, &mut uses);
+            let done = uses == scales.uses;
+            scales.uses = uses;
+            if done {
+                break;
+            }
+        }
+        scales
+    }
+
+    fn visit(&self, nodes: &[Node], parent: f64, uses: &mut HashMap<String, f64>) {
+        for node in nodes {
+            let Node::Element(elem) = node else { continue };
+            let scale = self.of(elem, parent);
+            if elem.name == "use" && scale > 1.0 {
+                let href = elem.attributes.get("href");
+                let href = href.or_else(|| elem.attributes.get("xlink:href"));
+                if let Some(id) = href.and_then(|href| href.trim().strip_prefix('#')) {
+                    let used = uses.entry(id.to_string()).or_insert(scale);
+                    *used = used.max(scale);
+                }
+            }
+            self.visit(&elem.children, scale, uses);
+        }
+    }
+
+    /// The scale inside of an element, given the one of its parent (1 for the root).
+    pub fn of(&self, elem: &Element, parent: f64) -> f64 {
+        let used = elem.attributes.get("id").and_then(|id| self.uses.get(id));
+        let parent = used.map_or(parent, |scale| scale.max(parent));
+        match elem.attributes.get("transform") {
+            Some(transform) => parent * transform_scale(transform),
+            None => parent,
+        }
+    }
+}
+
+/// How many more decimals coordinates need at this scale: one for each factor of ten.
+pub fn extra_decimals(scale: f64) -> usize {
+    if scale.is_finite() && scale >= 10.0 {
+        ((scale.log10() + 1e-9) as usize).min(MAX_PRECISION)
+    } else {
+        0
+    }
 }
 
 /// True if a stylesheet may depend on which element is whose child or sibling.

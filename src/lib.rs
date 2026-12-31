@@ -8,6 +8,7 @@ pub mod visitor;
 use crate::pipeline::{apply_default_pipeline, unknown_plugin_names, OptimizeOptions};
 use crate::tree::Document;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
 /// Optimizes an SVG string with the default options.
 ///
@@ -39,11 +40,18 @@ export interface OptimizeOptions {
   enable?: string[];
   /** Plugins to turn off (e.g. "removeTitle"). */
   disable?: string[];
+  /** Indent the output instead of writing it on one line. Defaults to false. */
+  pretty?: boolean;
+  /**
+   * Throw if the input is not a valid SVG document, with the reason and its position, instead of
+   * returning it unchanged. Defaults to false.
+   */
+  strict?: boolean;
 }
 
 /**
- * Optimizes an SVG string. If the input is not valid XML it is returned unchanged.
- * Throws if the options are invalid (for example an unknown plugin name).
+ * Optimizes an SVG string. If the input is not valid XML it is returned unchanged, unless
+ * `strict` is set. Throws if the options are invalid (for example an unknown plugin name).
  */
 export function optimize(svg: string, options?: OptimizeOptions): string;
 "#;
@@ -52,17 +60,43 @@ export function optimize(svg: string, options?: OptimizeOptions): string;
 #[wasm_bindgen(js_name = optimize, skip_typescript)]
 pub fn optimize_js(svg: &str, options: JsValue) -> Result<String, JsError> {
     let options = options_from_js(&options).map_err(|e| JsError::new(&e))?;
-    Ok(optimize_with_options(svg, &options).unwrap_or_else(|_| svg.to_string()))
+    match optimize_to_document(svg, &options.optimize) {
+        Ok(doc) if options.pretty => Ok(printer::print_pretty(&doc)),
+        Ok(doc) => Ok(printer::print(&doc)),
+        Err(error) if options.strict => {
+            Err(JsError::new(&format!("svgtidy: invalid SVG: {error}")))
+        }
+        Err(_) => Ok(svg.to_string()),
+    }
 }
 
-fn options_from_js(value: &JsValue) -> Result<OptimizeOptions, String> {
-    let mut options = OptimizeOptions::default();
+#[derive(Default)]
+struct JsOptions {
+    optimize: OptimizeOptions,
+    pretty: bool,
+    strict: bool,
+}
+
+const JS_OPTION_NAMES: [&str; 5] = ["precision", "enable", "disable", "pretty", "strict"];
+
+fn options_from_js(value: &JsValue) -> Result<JsOptions, String> {
+    let mut js_options = JsOptions::default();
     if value.is_undefined() || value.is_null() {
-        return Ok(options);
+        return Ok(js_options);
     }
-    if !value.is_object() {
+    let Some(object) = value.dyn_ref::<js_sys::Object>() else {
         return Err("svgtidy: options must be an object".to_string());
+    };
+    for name in js_sys::Object::keys(object).iter() {
+        let name = String::from(js_sys::JsString::from(name));
+        if !JS_OPTION_NAMES.contains(&name.as_str()) {
+            return Err(format!("svgtidy: unknown option: {name}"));
+        }
     }
+
+    js_options.pretty = boolean(value, "pretty")?;
+    js_options.strict = boolean(value, "strict")?;
+    let options = &mut js_options.optimize;
 
     let precision = get_property(value, "precision")?;
     if !precision.is_undefined() && !precision.is_null() {
@@ -78,14 +112,24 @@ fn options_from_js(value: &JsValue) -> Result<OptimizeOptions, String> {
     options.enable = string_list(value, "enable")?.into_iter().collect();
     options.disable = string_list(value, "disable")?.into_iter().collect();
 
-    let unknown = unknown_plugin_names(&options);
+    let unknown = unknown_plugin_names(options);
     if !unknown.is_empty() {
         return Err(format!(
             "svgtidy: unknown plugin(s): {}",
             unknown.join(", ")
         ));
     }
-    Ok(options)
+    Ok(js_options)
+}
+
+fn boolean(value: &JsValue, key: &str) -> Result<bool, String> {
+    let property = get_property(value, key)?;
+    if property.is_undefined() || property.is_null() {
+        return Ok(false);
+    }
+    property
+        .as_bool()
+        .ok_or_else(|| format!("svgtidy: options.{} must be a boolean", key))
 }
 
 fn get_property(value: &JsValue, key: &str) -> Result<JsValue, String> {

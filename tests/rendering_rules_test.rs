@@ -1,7 +1,8 @@
 //! Things that must stay because removing or changing them would alter the rendering. Each of
 //! these was a bug once.
 
-use svgtidy::optimize;
+use svgtidy::pipeline::OptimizeOptions;
+use svgtidy::{optimize, optimize_with_options};
 
 /// Optimizes the content of an `<svg>` and returns the new content.
 fn optimize_content(content: &str) -> String {
@@ -198,4 +199,158 @@ fn does_not_repeat_styles_to_inline_them() {
     assert_unchanged(
         r#"<style>.a,.b{fill:url(#x)}</style><path class="a" d="M0 0h9v9z"/><path class="b" d="M9 0h9v9z"/><path class="b" d="M9 9h9v9z"/>"#,
     );
+}
+
+fn optimize_with_precision(content: &str, precision: usize) -> String {
+    let options = OptimizeOptions {
+        precision,
+        ..Default::default()
+    };
+    optimize_with_options(&format!("<svg>{content}</svg>"), &options).unwrap()
+}
+
+/// Issue #2.
+#[test]
+fn renames_ids_with_common_prefixes_the_same_way_every_time() {
+    let ids = ["SVGID_1", "SVGID_10", "SVGID_100", "hole", "holes"];
+    let paths = ids.map(|id| format!(r#"<path d="M0 0h9v9z" id="{id}"/>"#));
+    let uses = ids.map(|id| format!(r##"<use href="#{id}"/>"##));
+    let input = paths.concat() + &uses.concat();
+    let expected = ["a", "b", "c", "d", "e"].map(|id| format!(r##"<use href="#{id}"/>"##));
+    for _ in 0..50 {
+        let output = optimize_content(&input);
+        assert!(output.ends_with(&expected.concat()), "{output}");
+    }
+}
+
+/// Issue #3.
+#[test]
+fn keeps_small_scale_factors() {
+    for precision in [0, 1, 3] {
+        for factor in [".0125", ".0004", ".0000004", "300 .0002"] {
+            let input = format!(r#"<path d="M0 0h9v9z" transform="scale({factor})"/>"#);
+            assert_eq!(
+                optimize_with_precision(&input, precision),
+                format!("<svg>{input}</svg>")
+            );
+        }
+    }
+    // What is left of cos(90) is noise, not a small factor.
+    assert_eq!(
+        optimize_content(r#"<path d="M0 0h9v9z" transform="scale(2) rotate(90) scale(2)"/>"#),
+        r#"<path d="M0 0h9v9z" transform="matrix(0 4 -4 0 0 0)"/>"#
+    );
+}
+
+/// Issue #4.
+#[test]
+fn rounding_errors_do_not_add_up() {
+    let mut d = "M0 10".to_string();
+    for i in 1..=60 {
+        d += &format!("L{:.4} {}", i as f64 * 3.3334, 10 + i % 2 * 5);
+    }
+    let output = optimize_with_precision(&format!(r#"<path d="{d}V90"/>"#), 1);
+    let d = output.split('"').nth(1).unwrap();
+    let numbers = regex::Regex::new(r"[A-Za-z]|-?(\d+\.?\d*|\.\d+)").unwrap();
+    // The output is one absolute point, then only relative or absolute lines.
+    let (mut command, mut args, mut x, mut points) = ('M', Vec::new(), 0.0, Vec::new());
+    for token in numbers.find_iter(d).map(|m| m.as_str()) {
+        match token.parse::<f64>() {
+            Ok(number) => args.push(number),
+            Err(_) => command = token.chars().next().unwrap(),
+        }
+        if args.len() == 2 || (args.len() == 1 && "vV".contains(command)) {
+            match command {
+                'M' | 'L' => x = args[0],
+                'l' => x += args[0],
+                'v' | 'V' => {}
+                _ => panic!("unexpected command {command} in {d}"),
+            }
+            points.push(x);
+            args.clear();
+        }
+    }
+    assert_eq!(points.len(), 62);
+    for (i, x) in points[..61].iter().enumerate() {
+        assert!(
+            (x - i as f64 * 3.3334).abs() < 0.0501,
+            "point {i} is at {x}"
+        );
+    }
+}
+
+/// Issue #4.
+#[test]
+fn keeps_more_decimals_in_magnified_content() {
+    let path = r#"<path d="M.0201.0203.1804.0512.1007.1909z""#;
+    assert_unchanged(&format!(r#"{path} transform="scale(1000)"/>"#));
+    assert_unchanged(&format!(
+        r#"<g transform="scale(1000)">{path}/><circle cx=".1004" cy=".1006" r=".0304"/></g>"#
+    ));
+    assert_unchanged(&format!(
+        r##"<defs>{path} id="a"/></defs><use href="#a" transform="scale(1000)"/>"##
+    ));
+    assert_unchanged(
+        r#"<g transform="scale(1000)"><path d="M0 0h9v9z" transform="translate(.0204 .0306)"/><path d="M1 0h9v9z"/></g>"#,
+    );
+    // Nested transforms can cancel each other out.
+    let output = optimize_content(
+        r#"<g transform="scale(1000)"><path d="M1.23456 0h9v9z" transform="scale(.001)"/><path d="M1 0h9v9z"/></g>"#,
+    );
+    assert!(output.contains("M1.235 0h9"), "{output}");
+}
+
+/// Issue #5.
+#[test]
+fn keeps_defaults_that_override_inherited_values() {
+    for attribute in [
+        r#"stroke="none""#,
+        r#"stroke-width="0""#,
+        r#"stroke-width="1""#,
+    ] {
+        assert_unchanged(&format!(
+            r#"<g stroke="red" stroke-width="9"><path d="M20 20h60v60z" {attribute}/><path d="M100 20h60v60"/></g>"#
+        ));
+    }
+}
+
+/// Issue #6.
+#[test]
+fn keeps_elements_that_stylesheets_select_by_structure() {
+    let paths = r#"<path d="M0 0h9v9z"/><path d="M9 0h9v9z"/>"#;
+    for selector in ["g path", "g &gt; path", "g rect,path", "* path"] {
+        assert_unchanged(&format!(
+            "<style>{selector}{{fill:red}}</style><g>{paths}</g>"
+        ));
+    }
+    assert_unchanged(&format!(
+        r#"<style>path:nth-child(3){{fill:red}}</style><path d="M0 0h9v9z" display="none"/>{paths}"#
+    ));
+    assert_unchanged(&format!(
+        "<style>g+path{{fill:red}}</style><title>a</title><g/>{paths}"
+    ));
+    assert_unchanged(&format!(
+        r#"<style>#a path{{fill:red}}</style><g id="a">{paths}</g><g id="b"><path d="M9 9h9v9z"/></g>"#
+    ));
+}
+
+/// Issue #6.
+#[test]
+fn keeps_attributes_where_stylesheets_expect_them() {
+    // On the group, the rule would win over fill="#00f".
+    assert_unchanged(
+        r##"<style>g{fill:red}</style><g><path d="M0 0h9v9z" fill="#00f"/><path d="M9 0h9v9z" fill="#00f"/></g><g><path d="M9 9h9v9z"/></g>"##,
+    );
+}
+
+/// Issue #7.
+#[test]
+fn compact_paths_do_not_grow() {
+    assert_unchanged(r#"<path d="M9 9c-.33.33-.77.512-1.236.512a.75.75 0 0 1 1.062 1.06"/>"#);
+}
+
+#[test]
+fn keeps_namespaces_that_look_like_scripts() {
+    let svg = r##"<svg xmlns:xlink="javascript:a"><path d="M0 0h9v9z" id="a"/><use xlink:href="#a"/></svg>"##;
+    assert_eq!(optimize(svg), svg);
 }

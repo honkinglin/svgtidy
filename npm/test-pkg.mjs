@@ -37,6 +37,17 @@ try {
     assert.match(optimize(svg, { disable: ['convertShapeToPath'] }), /<rect/);
     assert.match(optimize(svg, { precision: 1 }), /1\.2(?!\d)/);
     assert.throws(() => optimize(svg, { disable: ['noSuchPlugin'] }), /noSuchPlugin/);
+    assert.throws(() => optimize(svg, { precison: 1 }), /unknown option: precison/);
+
+    assert.equal(optimize(svg, { pretty: false }), output);
+    const pretty = optimize(svg, { pretty: true });
+    assert.match(pretty, /\n +<path/);
+    assert.throws(() => optimize(svg, { pretty: 'yes' }), /pretty must be a boolean/);
+
+    const invalid = '<svg><g></svg>';
+    assert.equal(optimize(invalid), invalid);
+    assert.throws(() => optimize(invalid, { strict: true }), /invalid SVG: .* at 1:/);
+    assert.equal(optimize(svg, { strict: true }), output);
 } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
 }

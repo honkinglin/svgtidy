@@ -36,6 +36,11 @@ fn is_script_attr(key: &str, value: &str) -> bool {
         return true;
     }
 
+    // The name of a namespace is not a link, and attributes with its prefix need it.
+    if key.starts_with("xmlns") {
+        return false;
+    }
+
     let normalized = value.trim_start().to_ascii_lowercase();
     normalized.starts_with("javascript:")
 }
