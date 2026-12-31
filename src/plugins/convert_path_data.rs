@@ -1,3 +1,4 @@
+use crate::plugins::util::{format_number, round_to, NumberLexer};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 
@@ -36,75 +37,139 @@ fn process_paths(nodes: &mut Vec<Node>, opts: &ConvertPathData) {
     }
 }
 
+/// Rewrites path data in its shortest form. Data with a syntax error is returned unchanged:
+/// browsers draw such a path up to the error, which is not worth imitating.
 fn optimize_path_data(d: &str, opts: &ConvertPathData) -> String {
-    let optimize_once = |d: &str| {
-        let commands = parse_path_data(d);
-        collapse_repeated_commands(&stringify_optimized(&commands, opts))
-    };
-
-    // Each pass picks the shortest form per segment without knowing which command letters the
-    // final collapse can drop, so a second pass sometimes finds a shorter result. Repeat until
-    // it stops shrinking (this also makes the output idempotent).
-    let mut best = optimize_once(d);
-    for _ in 0..3 {
-        let next = optimize_once(&best);
-        if next.len() >= best.len() {
-            break;
+    match parse_path_data(d) {
+        Some(commands) => {
+            let p = opts.float_precision;
+            // Some arcs need more decimals than the rest, see `rounded_arc`.
+            let commands = (p..p + MAX_EXTRA_PRECISION)
+                .find_map(|p| Some((round_commands(&commands, p, opts.float_precision)?, p)))
+                .unwrap_or_else(|| (commands, 15));
+            let optimized = stringify(&commands.0, commands.1);
+            if optimized.len() <= d.len() {
+                optimized
+            } else {
+                d.to_string()
+            }
         }
-        best = next;
+        None => d.to_string(),
     }
-    best
 }
 
-/// Drops command letters that repeat the previous command (`l1 1l2 2` → `l1 1 2 2`), including
-/// the implicit lineto after a moveto (`M0 0L1 1` → `M0 0 1 1`).
-fn collapse_repeated_commands(d: &str) -> String {
-    let mut out = String::with_capacity(d.len());
-    // The command a bare list of numbers would continue.
-    let mut implied: Option<char> = None;
-    let mut rest = d;
+/// How many more decimals than asked for a path with a delicate arc may get.
+const MAX_EXTRA_PRECISION: usize = 5;
 
-    while let Some(cmd) = rest.chars().next() {
-        let args_end = rest[cmd.len_utf8()..]
-            .find(|c: char| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E'))
-            .map_or(rest.len(), |i| i + cmd.len_utf8());
-        let args = &rest[cmd.len_utf8()..args_end];
-        rest = &rest[args_end..];
-
-        if !cmd.is_ascii_alphabetic() {
-            // Not a command letter (should not happen for our own output): copy through.
-            out.push(cmd);
-            out.push_str(args);
-            continue;
-        }
-
-        if implied == Some(cmd) && !args.is_empty() && !matches!(cmd, 'z' | 'Z') {
-            append_fragment(&mut out, args);
-        } else {
-            out.push(cmd);
-            out.push_str(args);
-        }
-
-        implied = match cmd {
-            'M' => Some('L'),
-            'm' => Some('l'),
-            'z' | 'Z' => None,
-            other => Some(other),
+/// Rounds all coordinates to `p` decimals. Relative coordinates are computed from the rounded
+/// ones later, so rounding errors do not add up along the path.
+///
+/// Returns `None` if this would visibly move an arc, by more than about ten units in the last of
+/// `target` decimals.
+fn round_commands(commands: &[Command], p: usize, target: usize) -> Option<Vec<Command>> {
+    let tolerance = 10f64.powi(1 - target.min(300) as i32);
+    let mut rounded = Vec::with_capacity(commands.len());
+    // The current point and the start of the subpath, exact and rounded.
+    let (mut from, mut rounded_from) = ((0.0, 0.0), (0.0, 0.0));
+    let (mut start, mut rounded_start) = (from, rounded_from);
+    for command in commands {
+        let new = match command {
+            Command::Arc(..) => rounded_arc(command, from, rounded_from, p, tolerance)?,
+            _ => command.rounded(p),
         };
+        from = command.end().unwrap_or(start);
+        rounded_from = new.end().unwrap_or(rounded_start);
+        if let Command::Move(..) = command {
+            (start, rounded_start) = (from, rounded_from);
+        }
+        rounded.push(new);
     }
-
-    out
+    Some(rounded)
 }
 
+/// Rounds an arc, or returns `None` if `p` decimals are not enough for it.
+///
+/// The center of an arc is not stored but follows from its end points and radii. In a half circle
+/// or an almost closed circle, a tiny change of those moves the center a lot. Rounding a radius
+/// down instead of to the nearest number often avoids that, because a radius that is too short
+/// for a half circle is scaled up to fit.
+fn rounded_arc(
+    arc: &Command,
+    from: (f64, f64),
+    rounded_from: (f64, f64),
+    p: usize,
+    tolerance: f64,
+) -> Option<Command> {
+    let Command::Arc(rx, ry, rotation, large_arc, sweep, ..) = *arc else {
+        return None;
+    };
+    let nearest = arc.rounded(p);
+    let Some(exact) = arc_shape(arc, from) else {
+        return Some(nearest); // drawn as a line
+    };
+    let error = |candidate: &Command| match arc_shape(candidate, rounded_from) {
+        Some(shape) => (0..shape.len())
+            .map(|i| (shape[i] - exact[i]).abs())
+            .fold(0.0, f64::max),
+        None => f64::INFINITY,
+    };
+    if error(&nearest) <= tolerance {
+        return Some(nearest);
+    }
+
+    let (x, y) = nearest.end()?;
+    let unit = 10f64.powi(-(p.min(300) as i32));
+    let down = |r: f64| {
+        let rounded = round_to(r, p);
+        if rounded > r {
+            round_to(rounded - unit, p)
+        } else {
+            rounded
+        }
+    };
+    let rotation = round_to(rotation, p);
+    let shorter = Command::Arc(down(rx), down(ry), rotation, large_arc, sweep, x, y);
+    (error(&shorter) <= tolerance).then_some(shorter)
+}
+
+/// The center and the radii an arc is drawn with, or `None` if it is drawn as a line or not at
+/// all. See https://www.w3.org/TR/SVG2/implnote.html#ArcImplementationNotes.
+fn arc_shape(arc: &Command, (x1, y1): (f64, f64)) -> Option<[f64; 4]> {
+    let Command::Arc(rx, ry, rotation, large_arc, sweep, x2, y2) = *arc else {
+        return None;
+    };
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    if rx == 0.0 || ry == 0.0 || (x1, y1) == (x2, y2) {
+        return None;
+    }
+    let (sin, cos) = rotation.to_radians().sin_cos();
+    let (dx, dy) = ((x1 - x2) / 2.0, (y1 - y2) / 2.0);
+    let (px, py) = (cos * dx + sin * dy, cos * dy - sin * dx);
+    let lambda = (px / rx).powi(2) + (py / ry).powi(2);
+    if lambda > 1.0 {
+        rx *= lambda.sqrt();
+        ry *= lambda.sqrt();
+    }
+    let distance = (1.0 / lambda - 1.0).max(0.0).sqrt();
+    let distance = if large_arc == sweep {
+        -distance
+    } else {
+        distance
+    };
+    let (cx, cy) = (distance * rx * py / ry, -distance * ry * px / rx);
+    Some([
+        cos * cx - sin * cy + (x1 + x2) / 2.0,
+        sin * cx + cos * cy + (y1 + y2) / 2.0,
+        rx,
+        ry,
+    ])
+}
+
+/// A path command with absolute coordinates. `H` and `V` are stored as `Line`.
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
-    // We store minimal data, usually absolute for analysis?
-    // Actually, to choose best representation, let's store Absolute coordinates internally
-    // and decide Rel/Abs at stringify time.
     Move(f64, f64),
     Line(f64, f64),
-    Horiz(f64),
-    Vert(f64),
     Curve(f64, f64, f64, f64, f64, f64), // x1 y1 x2 y2 x y
     SmoothCurve(f64, f64, f64, f64),     // x2 y2 x y
     Quad(f64, f64, f64, f64),            // x1 y1 x y
@@ -113,767 +178,288 @@ enum Command {
     Close,
 }
 
-// Struct removed. Using PathLexer below.
-
-// ... Lexer implementation ...
-// To be robust, let's maintain the decent lexer from previous step but adapt output to Normalized Commands (Absolute).
-// Converting everything to absolute simplifies optimization logic (L vs H vs V).
-
-fn parse_path_data(d: &str) -> Vec<Command> {
-    // Current pen position
-    let mut cur_x = 0.0;
-    let mut cur_y = 0.0;
-
-    // Previous control point for S/T (absolute)
-    // If previous was C/S, ctrl point is second control point. Else current point (reflection).
-    // Actually we don't need to track prev control point during parsing if we just convert rel->abs.
-    // Rel just adds to cur_x/cur_y.
-
-    // Start of the current subpath: where Z/z returns the pen to.
-    let mut start_x = 0.0;
-    let mut start_y = 0.0;
-
+/// Parses path data, or returns `None` if it has a syntax error.
+fn parse_path_data(d: &str) -> Option<Vec<Command>> {
+    let mut lexer = NumberLexer::new(d);
     let mut commands = Vec::new();
 
-    // Reuse the lexer logic from previous step efficiently
-    let mut lexer = PathLexer::new(d);
-    let mut current_cmd_char = None;
+    // Current point, and the start of the current subpath, where Z returns to.
+    let (mut x, mut y) = (0.0, 0.0);
+    let (mut start_x, mut start_y) = (0.0, 0.0);
+    // The command that further numbers without a letter belong to.
+    let mut implied: Option<u8> = None;
 
     loop {
         lexer.skip_ws_comma();
-        let c_opt = lexer.peek_char();
-        if c_opt.is_none() {
-            break;
-        }
-
-        let c = c_opt.unwrap();
-        let cmd_char = if c.is_ascii_alphabetic() {
-            lexer.read_char().unwrap()
-        } else {
-            // Implicit
-            if let Some(cmd) = current_cmd_char {
-                if cmd == 'M' {
-                    'L'
-                } else if cmd == 'm' {
-                    'l'
-                } else {
-                    cmd
-                }
-            } else {
-                break;
+        let letter = match lexer.peek() {
+            None => break,
+            Some(c) if c.is_ascii_alphabetic() => {
+                lexer.pos += 1;
+                c
             }
+            Some(_) => implied?,
         };
-        current_cmd_char = Some(cmd_char);
+        if commands.is_empty() && !matches!(letter, b'M' | b'm') {
+            return None;
+        }
 
-        match cmd_char {
-            // Only the first pair after M/m is a move; further pairs are implicit L/l, which
-            // the next loop iteration handles through `current_cmd_char`.
-            'M' => {
-                if let (Some(x), Some(y)) = (lexer.read_number(), lexer.read_number()) {
-                    commands.push(Command::Move(x, y));
-                    cur_x = x;
-                    cur_y = y;
-                    start_x = x;
-                    start_y = y;
-                }
+        // Relative coordinates are relative to the point where the command starts.
+        let (base_x, base_y) = if letter.is_ascii_lowercase() {
+            (x, y)
+        } else {
+            (0.0, 0.0)
+        };
+        let command = match letter.to_ascii_uppercase() {
+            b'M' => {
+                let (px, py) = lexer.read_point(base_x, base_y)?;
+                (start_x, start_y) = (px, py);
+                Command::Move(px, py)
             }
-            'm' => {
-                if let (Some(dx), Some(dy)) = (lexer.read_number(), lexer.read_number()) {
-                    let nx = cur_x + dx;
-                    let ny = cur_y + dy;
-                    commands.push(Command::Move(nx, ny));
-                    cur_x = nx;
-                    cur_y = ny;
-                    start_x = nx;
-                    start_y = ny;
-                }
+            b'L' => {
+                let (px, py) = lexer.read_point(base_x, base_y)?;
+                Command::Line(px, py)
             }
-            'L' => {
-                while let (Some(x), Some(y)) = (lexer.read_number(), lexer.read_number()) {
-                    commands.push(Command::Line(x, y));
-                    cur_x = x;
-                    cur_y = y;
-                }
+            b'H' => Command::Line(base_x + lexer.read_number()?, y),
+            b'V' => Command::Line(x, base_y + lexer.read_number()?),
+            b'C' => {
+                let (x1, y1) = lexer.read_point(base_x, base_y)?;
+                let (x2, y2) = lexer.read_point(base_x, base_y)?;
+                let (px, py) = lexer.read_point(base_x, base_y)?;
+                Command::Curve(x1, y1, x2, y2, px, py)
             }
-            'l' => {
-                while let (Some(dx), Some(dy)) = (lexer.read_number(), lexer.read_number()) {
-                    let nx = cur_x + dx;
-                    let ny = cur_y + dy;
-                    commands.push(Command::Line(nx, ny));
-                    cur_x = nx;
-                    cur_y = ny;
-                }
+            b'S' => {
+                let (x2, y2) = lexer.read_point(base_x, base_y)?;
+                let (px, py) = lexer.read_point(base_x, base_y)?;
+                Command::SmoothCurve(x2, y2, px, py)
             }
-            'H' => {
-                while let Some(x) = lexer.read_number() {
-                    commands.push(Command::Horiz(x));
-                    cur_x = x;
-                }
+            b'Q' => {
+                let (x1, y1) = lexer.read_point(base_x, base_y)?;
+                let (px, py) = lexer.read_point(base_x, base_y)?;
+                Command::Quad(x1, y1, px, py)
             }
-            'h' => {
-                while let Some(dx) = lexer.read_number() {
-                    let nx = cur_x + dx;
-                    commands.push(Command::Horiz(nx));
-                    cur_x = nx;
-                }
+            b'T' => {
+                let (px, py) = lexer.read_point(base_x, base_y)?;
+                Command::SmoothQuad(px, py)
             }
-            'V' => {
-                while let Some(y) = lexer.read_number() {
-                    commands.push(Command::Vert(y));
-                    cur_y = y;
-                }
+            b'A' => {
+                let rx = lexer.read_number()?;
+                let ry = lexer.read_number()?;
+                let rotation = lexer.read_number()?;
+                let large_arc = lexer.read_flag()?;
+                let sweep = lexer.read_flag()?;
+                let (px, py) = lexer.read_point(base_x, base_y)?;
+                Command::Arc(rx, ry, rotation, large_arc, sweep, px, py)
             }
-            'v' => {
-                while let Some(dy) = lexer.read_number() {
-                    let ny = cur_y + dy;
-                    commands.push(Command::Vert(ny));
-                    cur_y = ny;
-                }
-            }
-            'Z' | 'z' => {
-                commands.push(Command::Close);
-                // Closing returns the pen to the start of the subpath.
-                cur_x = start_x;
-                cur_y = start_y;
-            }
-            'C' => {
-                while let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) = (
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                ) {
-                    commands.push(Command::Curve(x1, y1, x2, y2, x, y));
-                    cur_x = x;
-                    cur_y = y;
-                }
-            }
-            'c' => {
-                while let (Some(dx1), Some(dy1), Some(dx2), Some(dy2), Some(dx), Some(dy)) = (
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                ) {
-                    let nx = cur_x + dx;
-                    let ny = cur_y + dy;
-                    commands.push(Command::Curve(
-                        cur_x + dx1,
-                        cur_y + dy1,
-                        cur_x + dx2,
-                        cur_y + dy2,
-                        nx,
-                        ny,
-                    ));
-                    cur_x = nx;
-                    cur_y = ny;
-                }
-            }
-            'S' => {
-                while let (Some(x2), Some(y2), Some(x), Some(y)) = (
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                ) {
-                    commands.push(Command::SmoothCurve(x2, y2, x, y));
-                    cur_x = x;
-                    cur_y = y;
-                }
-            }
-            's' => {
-                while let (Some(dx2), Some(dy2), Some(dx), Some(dy)) = (
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                ) {
-                    let nx = cur_x + dx;
-                    let ny = cur_y + dy;
-                    commands.push(Command::SmoothCurve(cur_x + dx2, cur_y + dy2, nx, ny));
-                    cur_x = nx;
-                    cur_y = ny;
-                }
-            }
-            'Q' => {
-                while let (Some(x1), Some(y1), Some(x), Some(y)) = (
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                ) {
-                    commands.push(Command::Quad(x1, y1, x, y));
-                    cur_x = x;
-                    cur_y = y;
-                }
-            }
-            'q' => {
-                while let (Some(dx1), Some(dy1), Some(dx), Some(dy)) = (
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                    lexer.read_number(),
-                ) {
-                    let nx = cur_x + dx;
-                    let ny = cur_y + dy;
-                    commands.push(Command::Quad(cur_x + dx1, cur_y + dy1, nx, ny));
-                    cur_x = nx;
-                    cur_y = ny;
-                }
-            }
-            'T' => {
-                while let (Some(x), Some(y)) = (lexer.read_number(), lexer.read_number()) {
-                    commands.push(Command::SmoothQuad(x, y));
-                    cur_x = x;
-                    cur_y = y;
-                }
-            }
-            't' => {
-                while let (Some(dx), Some(dy)) = (lexer.read_number(), lexer.read_number()) {
-                    let nx = cur_x + dx;
-                    let ny = cur_y + dy;
-                    commands.push(Command::SmoothQuad(nx, ny));
-                    cur_x = nx;
-                    cur_y = ny;
-                }
-            }
-            'A' => loop {
-                let rx = lexer.read_number();
-                if rx.is_none() {
-                    break;
-                }
-                let ry = lexer.read_number();
-                if ry.is_none() {
-                    break;
-                }
-                let rot = lexer.read_number();
-                if rot.is_none() {
-                    break;
-                }
-                let la = lexer.read_flag();
-                if la.is_none() {
-                    break;
-                }
-                let sf = lexer.read_flag();
-                if sf.is_none() {
-                    break;
-                }
-                let x = lexer.read_number();
-                if x.is_none() {
-                    break;
-                }
-                let y = lexer.read_number();
-                if y.is_none() {
-                    break;
-                }
+            b'Z' => Command::Close,
+            _ => return None,
+        };
 
-                let rx = rx.unwrap();
-                let ry = ry.unwrap();
-                let rot = rot.unwrap();
-                let la = la.unwrap();
-                let sf = sf.unwrap();
-                let x = x.unwrap();
-                let y = y.unwrap();
+        (x, y) = command.end().unwrap_or((start_x, start_y));
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        commands.push(command);
+        implied = match letter {
+            b'M' => Some(b'L'),
+            b'm' => Some(b'l'),
+            b'Z' | b'z' => None,
+            other => Some(other),
+        };
+    }
 
-                commands.push(Command::Arc(rx, ry, rot, la, sf, x, y));
-                cur_x = x;
-                cur_y = y;
-            },
-            'a' => loop {
-                let rx = lexer.read_number();
-                if rx.is_none() {
-                    break;
-                }
-                let ry = lexer.read_number();
-                if ry.is_none() {
-                    break;
-                }
-                let rot = lexer.read_number();
-                if rot.is_none() {
-                    break;
-                }
-                let la = lexer.read_flag();
-                if la.is_none() {
-                    break;
-                }
-                let sf = lexer.read_flag();
-                if sf.is_none() {
-                    break;
-                }
-                let dx = lexer.read_number();
-                if dx.is_none() {
-                    break;
-                }
-                let dy = lexer.read_number();
-                if dy.is_none() {
-                    break;
-                }
+    Some(commands)
+}
 
-                let rx = rx.unwrap();
-                let ry = ry.unwrap();
-                let rot = rot.unwrap();
-                let la = la.unwrap();
-                let sf = sf.unwrap();
-                let dx = dx.unwrap();
-                let dy = dy.unwrap();
-
-                let nx = cur_x + dx;
-                let ny = cur_y + dy;
-                commands.push(Command::Arc(rx, ry, rot, la, sf, nx, ny));
-                cur_x = nx;
-                cur_y = ny;
-            },
-            _ => {
-                break;
-            }
+impl Command {
+    /// The point where the command ends, or `None` for `Close`.
+    fn end(&self) -> Option<(f64, f64)> {
+        match *self {
+            Command::Move(x, y)
+            | Command::Line(x, y)
+            | Command::Curve(_, _, _, _, x, y)
+            | Command::SmoothCurve(_, _, x, y)
+            | Command::Quad(_, _, x, y)
+            | Command::SmoothQuad(x, y)
+            | Command::Arc(_, _, _, _, _, x, y) => Some((x, y)),
+            Command::Close => None,
         }
     }
 
-    commands
-}
-
-fn format_num(n: f64, p: usize) -> String {
-    crate::plugins::util::format_number(n, p, true)
-}
-
-fn needs_separator(prev: char, next: char) -> bool {
-    matches!(prev, '0'..='9' | '.') && matches!(next, '0'..='9' | '.' | '+')
-}
-
-fn append_fragment(out: &mut String, fragment: &str) {
-    if fragment.is_empty() {
-        return;
-    }
-
-    if let (Some(prev), Some(next)) = (out.chars().last(), fragment.chars().next()) {
-        if needs_separator(prev, next) {
-            out.push(' ');
+    fn rounded(&self, p: usize) -> Command {
+        let r = |n: f64| round_to(n, p);
+        match *self {
+            Command::Move(x, y) => Command::Move(r(x), r(y)),
+            Command::Line(x, y) => Command::Line(r(x), r(y)),
+            Command::Curve(x1, y1, x2, y2, x, y) => {
+                Command::Curve(r(x1), r(y1), r(x2), r(y2), r(x), r(y))
+            }
+            Command::SmoothCurve(x2, y2, x, y) => Command::SmoothCurve(r(x2), r(y2), r(x), r(y)),
+            Command::Quad(x1, y1, x, y) => Command::Quad(r(x1), r(y1), r(x), r(y)),
+            Command::SmoothQuad(x, y) => Command::SmoothQuad(r(x), r(y)),
+            Command::Arc(rx, ry, rotation, large_arc, sweep, x, y) => {
+                Command::Arc(r(rx), r(ry), r(rotation), large_arc, sweep, r(x), r(y))
+            }
+            Command::Close => Command::Close,
         }
     }
 
-    out.push_str(fragment);
+    /// Every way to write the command when the pen is at `(x, y)`: letter and arguments.
+    /// The first of the shortest forms is used, so relative ones come first.
+    fn forms(&self, x: f64, y: f64) -> Vec<(char, Vec<f64>)> {
+        let points = |upper: char, coords: &[f64]| {
+            let relative = coords
+                .chunks(2)
+                .flat_map(|point| [point[0] - x, point[1] - y])
+                .collect();
+            vec![
+                (upper.to_ascii_lowercase(), relative),
+                (upper, coords.to_vec()),
+            ]
+        };
+        match *self {
+            Command::Move(px, py) => {
+                let mut forms = points('M', &[px, py]);
+                forms.reverse(); // on a tie, M reads better than m
+                forms
+            }
+            Command::Line(px, py) => {
+                let mut forms = Vec::with_capacity(4);
+                if py == y {
+                    forms.extend([('h', vec![px - x]), ('H', vec![px])]);
+                }
+                if px == x {
+                    forms.extend([('v', vec![py - y]), ('V', vec![py])]);
+                }
+                forms.extend(points('L', &[px, py]));
+                forms
+            }
+            Command::Curve(x1, y1, x2, y2, px, py) => points('C', &[x1, y1, x2, y2, px, py]),
+            Command::SmoothCurve(x2, y2, px, py) => points('S', &[x2, y2, px, py]),
+            Command::Quad(x1, y1, px, py) => points('Q', &[x1, y1, px, py]),
+            Command::SmoothQuad(px, py) => points('T', &[px, py]),
+            Command::Arc(rx, ry, rotation, large_arc, sweep, px, py) => {
+                let flags = [large_arc, sweep].map(|flag| f64::from(u8::from(flag)));
+                let shape = [rx, ry, rotation, flags[0], flags[1]];
+                points('A', &[px, py])
+                    .into_iter()
+                    .map(|(letter, end)| (letter, [&shape[..], &end[..]].concat()))
+                    .collect()
+            }
+            Command::Close => vec![('z', Vec::new())],
+        }
+    }
 }
 
-fn format_pair(a: f64, b: f64, p: usize) -> String {
-    let mut out = format_num(a, p);
-    let second = format_num(b, p);
-    append_fragment(&mut out, &second);
+/// What was written last. Decides whether a number needs a separator in front of it.
+#[derive(Clone, Copy, PartialEq)]
+enum Last {
+    Letter,
+    Integer,
+    /// A number with a decimal point: a second point starts a new number (`1.5.5`).
+    Decimal,
+}
+
+/// What the output so far means for the next command.
+#[derive(Clone, Copy)]
+struct State {
+    x: f64,
+    y: f64,
+    /// The command that arguments without a letter would continue.
+    implied: Option<char>,
+    last: Last,
+}
+
+/// Writes commands whose coordinates are already rounded to `p` decimals.
+fn stringify(commands: &[Command], p: usize) -> String {
+    let mut out = String::new();
+    let mut state = State {
+        x: 0.0,
+        y: 0.0,
+        implied: None,
+        last: Last::Letter,
+    };
+    let mut start = (0.0, 0.0);
+
+    for (i, command) in commands.iter().enumerate() {
+        // M and m decide whether a following L or l needs a letter, so look one command ahead.
+        let next = match (command, commands.get(i + 1)) {
+            (Command::Move(..), Some(next @ Command::Line(..))) => Some(next),
+            _ => None,
+        };
+        let (_, text, implied, last) = command
+            .forms(state.x, state.y)
+            .into_iter()
+            .map(|(letter, args)| {
+                let (text, implied, last) = write_form(letter, &args, state, p);
+                let mut cost = text.len();
+                if let (Some(next), Some((x, y))) = (next, command.end()) {
+                    let after = State {
+                        x,
+                        y,
+                        implied,
+                        last,
+                    };
+                    cost += next
+                        .forms(x, y)
+                        .iter()
+                        .map(|(letter, args)| write_form(*letter, args, after, p).0.len())
+                        .min()
+                        .unwrap_or(0);
+                }
+                (cost, text, implied, last)
+            })
+            .min_by_key(|(cost, ..)| *cost)
+            .expect("every command has at least one form");
+
+        out.push_str(&text);
+        if let Command::Move(x, y) = command {
+            start = (*x, *y);
+        }
+        let (x, y) = command.end().unwrap_or(start);
+        state = State {
+            x,
+            y,
+            implied,
+            last,
+        };
+    }
+
     out
 }
 
-fn best_move_fragment(cur_x: f64, cur_y: f64, x: f64, y: f64, p: usize) -> String {
-    let abs_str = format!("M{}", format_pair(x, y, p));
-    let rel_str = format!("m{}", format_pair(x - cur_x, y - cur_y, p));
-
-    if rel_str.len() < abs_str.len() {
-        rel_str
-    } else {
-        abs_str
+/// Writes one form of a command, without its letter if the previous command implies it.
+/// Returns the text, the command that further arguments would continue, and what comes last.
+fn write_form(letter: char, args: &[f64], state: State, p: usize) -> (String, Option<char>, Last) {
+    let mut text = String::new();
+    let mut last = state.last;
+    if state.implied != Some(letter) {
+        text.push(letter);
+        last = Last::Letter;
     }
-}
-
-fn best_line_fragment(cur_x: f64, cur_y: f64, x: f64, y: f64, p: usize) -> String {
-    let abs_x_s = format_num(x, p);
-    let abs_y_s = format_num(y, p);
-    let rel_x_s = format_num(x - cur_x, p);
-    let rel_y_s = format_num(y - cur_y, p);
-
-    let rel_l = format!("l{}", format_pair(x - cur_x, y - cur_y, p));
-    let abs_l = format!("L{}", format_pair(x, y, p));
-    let mut best_str = if rel_l.len() <= abs_l.len() {
-        rel_l
-    } else {
-        abs_l
+    for arg in args {
+        let number = format_number(*arg, p, true);
+        let needs_space = match last {
+            Last::Letter => false,
+            Last::Integer => !number.starts_with('-'),
+            Last::Decimal => !number.starts_with(['-', '.']),
+        };
+        if needs_space {
+            text.push(' ');
+        }
+        last = if number.contains('.') {
+            Last::Decimal
+        } else {
+            Last::Integer
+        };
+        text.push_str(&number);
+    }
+    let implied = match letter {
+        'M' => Some('L'),
+        'm' => Some('l'),
+        'z' => None,
+        other => Some(other),
     };
-
-    if (y - cur_y).abs() < f64::EPSILON {
-        let abs_h = format!("H{}", abs_x_s);
-        let rel_h = format!("h{}", rel_x_s);
-        let best_h = if rel_h.len() <= abs_h.len() {
-            rel_h
-        } else {
-            abs_h
-        };
-        if best_h.len() <= best_str.len() {
-            best_str = best_h;
-        }
-    }
-
-    if (x - cur_x).abs() < f64::EPSILON {
-        let abs_v = format!("V{}", abs_y_s);
-        let rel_v = format!("v{}", rel_y_s);
-        let best_v = if rel_v.len() <= abs_v.len() {
-            rel_v
-        } else {
-            abs_v
-        };
-        if best_v.len() <= best_str.len() {
-            best_str = best_v;
-        }
-    }
-
-    best_str
-}
-
-fn serialize_move_line_run(
-    commands: &[Command],
-    cur_x: f64,
-    cur_y: f64,
-    p: usize,
-) -> (String, f64, f64) {
-    let Command::Move(move_x, move_y) = commands[0] else {
-        unreachable!("move-line run must start with Move");
-    };
-
-    let mut naive = best_move_fragment(cur_x, cur_y, move_x, move_y, p);
-    let mut naive_x = move_x;
-    let mut naive_y = move_y;
-    for cmd in &commands[1..] {
-        let Command::Line(x, y) = cmd else {
-            unreachable!("move-line run must only contain Line commands after Move");
-        };
-        naive.push_str(&best_line_fragment(naive_x, naive_y, *x, *y, p));
-        naive_x = *x;
-        naive_y = *y;
-    }
-
-    let mut implicit_abs = format!("M{}", format_pair(move_x, move_y, p));
-    for cmd in &commands[1..] {
-        let Command::Line(x, y) = cmd else {
-            unreachable!("move-line run must only contain Line commands after Move");
-        };
-        append_fragment(&mut implicit_abs, &format_pair(*x, *y, p));
-    }
-
-    let mut implicit_rel = format!("m{}", format_pair(move_x - cur_x, move_y - cur_y, p));
-    let mut rel_x = move_x;
-    let mut rel_y = move_y;
-    for cmd in &commands[1..] {
-        let Command::Line(x, y) = cmd else {
-            unreachable!("move-line run must only contain Line commands after Move");
-        };
-        append_fragment(&mut implicit_rel, &format_pair(*x - rel_x, *y - rel_y, p));
-        rel_x = *x;
-        rel_y = *y;
-    }
-
-    let best = [naive, implicit_abs, implicit_rel]
-        .into_iter()
-        .min_by_key(|candidate| candidate.len())
-        .unwrap();
-
-    (best, naive_x, naive_y)
-}
-
-fn stringify_optimized(commands: &[Command], opts: &ConvertPathData) -> String {
-    let mut s = String::new();
-    let p = opts.float_precision;
-
-    // State for optimization
-    let mut cur_x = 0.0;
-    let mut cur_y = 0.0;
-    let mut subpath_start_x = 0.0;
-    let mut subpath_start_y = 0.0;
-
-    let mut index = 0;
-    while index < commands.len() {
-        if matches!(commands[index], Command::Move(_, _)) {
-            let mut end = index + 1;
-            while end < commands.len() && matches!(commands[end], Command::Line(_, _)) {
-                end += 1;
-            }
-
-            if end > index + 1 {
-                let (fragment, x, y) =
-                    serialize_move_line_run(&commands[index..end], cur_x, cur_y, p);
-                s.push_str(&fragment);
-                cur_x = x;
-                cur_y = y;
-                if let Command::Move(move_x, move_y) = commands[index] {
-                    subpath_start_x = move_x;
-                    subpath_start_y = move_y;
-                }
-                index = end;
-                continue;
-            }
-        }
-
-        let cmd = &commands[index];
-        match cmd {
-            Command::Move(x, y) => {
-                s.push_str(&best_move_fragment(cur_x, cur_y, *x, *y, p));
-
-                cur_x = *x;
-                cur_y = *y;
-                subpath_start_x = *x;
-                subpath_start_y = *y;
-            }
-            Command::Line(x, y) => {
-                s.push_str(&best_line_fragment(cur_x, cur_y, *x, *y, p));
-                cur_x = *x;
-                cur_y = *y;
-            }
-            Command::Horiz(x) => {
-                // Just optimize to H/h
-                let abs_s = format!("H{}", format_num(*x, p));
-                let rel_s = format!("h{}", format_num(*x - cur_x, p));
-                if rel_s.len() <= abs_s.len() {
-                    s.push_str(&rel_s);
-                } else {
-                    s.push_str(&abs_s);
-                }
-                cur_x = *x;
-            }
-            Command::Vert(y) => {
-                let abs_s = format!("V{}", format_num(*y, p));
-                let rel_s = format!("v{}", format_num(*y - cur_y, p));
-                if rel_s.len() <= abs_s.len() {
-                    s.push_str(&rel_s);
-                } else {
-                    s.push_str(&abs_s);
-                }
-                cur_y = *y;
-            }
-            Command::Close => {
-                s.push('z');
-                cur_x = subpath_start_x;
-                cur_y = subpath_start_y;
-            }
-            // ... Implement others (Curve, Quad, Arc) similar way
-            Command::Curve(x1, y1, x2, y2, x, y) => {
-                let abs_coords = format!(
-                    "{} {} {} {} {} {}",
-                    format_num(*x1, p),
-                    format_num(*y1, p),
-                    format_num(*x2, p),
-                    format_num(*y2, p),
-                    format_num(*x, p),
-                    format_num(*y, p)
-                );
-                let rel_coords = format!(
-                    "{} {} {} {} {} {}",
-                    format_num(*x1 - cur_x, p),
-                    format_num(*y1 - cur_y, p),
-                    format_num(*x2 - cur_x, p),
-                    format_num(*y2 - cur_y, p),
-                    format_num(*x - cur_x, p),
-                    format_num(*y - cur_y, p)
-                );
-
-                let abs_s = format!("C{}", abs_coords);
-                let rel_s = format!("c{}", rel_coords);
-
-                if rel_s.len() <= abs_s.len() {
-                    s.push_str(&rel_s);
-                } else {
-                    s.push_str(&abs_s);
-                }
-                cur_x = *x;
-                cur_y = *y;
-            }
-            Command::SmoothCurve(x2, y2, x, y) => {
-                let abs_coords = format!(
-                    "{} {} {} {}",
-                    format_num(*x2, p),
-                    format_num(*y2, p),
-                    format_num(*x, p),
-                    format_num(*y, p)
-                );
-                let rel_coords = format!(
-                    "{} {} {} {}",
-                    format_num(*x2 - cur_x, p),
-                    format_num(*y2 - cur_y, p),
-                    format_num(*x - cur_x, p),
-                    format_num(*y - cur_y, p)
-                );
-
-                let abs_s = format!("S{}", abs_coords);
-                let rel_s = format!("s{}", rel_coords);
-
-                if rel_s.len() <= abs_s.len() {
-                    s.push_str(&rel_s);
-                } else {
-                    s.push_str(&abs_s);
-                }
-                cur_x = *x;
-                cur_y = *y;
-            }
-            Command::Quad(x1, y1, x, y) => {
-                let abs_coords = format!(
-                    "{} {} {} {}",
-                    format_num(*x1, p),
-                    format_num(*y1, p),
-                    format_num(*x, p),
-                    format_num(*y, p)
-                );
-                let rel_coords = format!(
-                    "{} {} {} {}",
-                    format_num(*x1 - cur_x, p),
-                    format_num(*y1 - cur_y, p),
-                    format_num(*x - cur_x, p),
-                    format_num(*y - cur_y, p)
-                );
-
-                let abs_s = format!("Q{}", abs_coords);
-                let rel_s = format!("q{}", rel_coords);
-
-                if rel_s.len() <= abs_s.len() {
-                    s.push_str(&rel_s);
-                } else {
-                    s.push_str(&abs_s);
-                }
-                cur_x = *x;
-                cur_y = *y;
-            }
-            Command::SmoothQuad(x, y) => {
-                let abs_coords = format!("{} {}", format_num(*x, p), format_num(*y, p));
-                let rel_coords = format!(
-                    "{} {}",
-                    format_num(*x - cur_x, p),
-                    format_num(*y - cur_y, p)
-                );
-
-                let abs_s = format!("T{}", abs_coords);
-                let rel_s = format!("t{}", rel_coords);
-
-                if rel_s.len() <= abs_s.len() {
-                    s.push_str(&rel_s);
-                } else {
-                    s.push_str(&abs_s);
-                }
-                cur_x = *x;
-                cur_y = *y;
-            }
-            Command::Arc(rx, ry, rot, la, sf, x, y) => {
-                // Formatting arc flags: 0 or 1
-                let la_s = if *la { "1" } else { "0" };
-                let sf_s = if *sf { "1" } else { "0" };
-
-                let abs_coords = format!(
-                    "{} {} {} {} {} {} {}",
-                    format_num(*rx, p),
-                    format_num(*ry, p),
-                    format_num(*rot, p),
-                    la_s,
-                    sf_s,
-                    format_num(*x, p),
-                    format_num(*y, p)
-                );
-                let rel_coords = format!(
-                    "{} {} {} {} {} {} {}",
-                    format_num(*rx, p),
-                    format_num(*ry, p),
-                    format_num(*rot, p),
-                    la_s,
-                    sf_s,
-                    format_num(*x - cur_x, p),
-                    format_num(*y - cur_y, p)
-                );
-
-                let abs_s = format!("A{}", abs_coords);
-                let rel_s = format!("a{}", rel_coords);
-
-                if rel_s.len() <= abs_s.len() {
-                    s.push_str(&rel_s);
-                } else {
-                    s.push_str(&abs_s);
-                }
-                cur_x = *x;
-                cur_y = *y;
-            }
-        }
-
-        index += 1;
-    }
-
-    s
-}
-
-// Reuse PathLexer from previous tool call (need to duplicate code here as I'm overwriting file)
-struct PathLexer<'a> {
-    input: &'a str,
-    pos: usize,
-}
-
-impl<'a> PathLexer<'a> {
-    fn new(input: &'a str) -> Self {
-        Self { input, pos: 0 }
-    }
-
-    fn skip_ws_comma(&mut self) {
-        while self.pos < self.input.len() {
-            let c = self.input.as_bytes()[self.pos] as char;
-            if c.is_whitespace() || c == ',' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek_char(&self) -> Option<char> {
-        if self.pos >= self.input.len() {
-            None
-        } else {
-            Some(self.input.as_bytes()[self.pos] as char)
-        }
-    }
-
-    fn read_char(&mut self) -> Option<char> {
-        if self.pos >= self.input.len() {
-            None
-        } else {
-            let c = self.input.as_bytes()[self.pos] as char;
-            self.pos += 1;
-            Some(c)
-        }
-    }
-
-    fn read_number(&mut self) -> Option<f64> {
-        self.skip_ws_comma();
-        if self.pos >= self.input.len() {
-            return None;
-        }
-        let start = self.pos;
-        let mut seen_dot = false;
-        let mut seen_exp = false;
-        if self.peek_char() == Some('+') || self.peek_char() == Some('-') {
-            self.pos += 1;
-        }
-
-        while self.pos < self.input.len() {
-            let c = self.input.as_bytes()[self.pos] as char;
-            if c.is_ascii_digit() {
-                self.pos += 1;
-            } else if c == '.' && !seen_dot && !seen_exp {
-                seen_dot = true;
-                self.pos += 1;
-            } else if (c == 'e' || c == 'E') && !seen_exp {
-                seen_exp = true;
-                self.pos += 1;
-                if self.peek_char() == Some('+') || self.peek_char() == Some('-') {
-                    self.pos += 1;
-                }
-            } else {
-                break;
-            }
-        }
-        let sub = &self.input[start..self.pos];
-        sub.parse::<f64>().ok()
-    }
-
-    fn read_flag(&mut self) -> Option<bool> {
-        self.skip_ws_comma();
-        match self.read_char() {
-            Some('0') => Some(false),
-            Some('1') => Some(true),
-            _ => None,
-        }
-    }
+    (text, implied, last)
 }
 
 #[cfg(test)]
@@ -941,14 +527,42 @@ mod tests {
     }
 
     #[test]
-    fn test_collapse_repeated_commands() {
-        assert_eq!(collapse_repeated_commands("l1 1l2 2"), "l1 1 2 2");
-        assert_eq!(collapse_repeated_commands("M0 0L1 1"), "M0 0 1 1");
-        assert_eq!(collapse_repeated_commands("m0 0l1 1l-2-2"), "m0 0 1 1-2-2");
-        assert_eq!(collapse_repeated_commands("h1h.5"), "h1 .5");
-        assert_eq!(collapse_repeated_commands("h1.5h.5"), "h1.5 .5");
-        assert_eq!(collapse_repeated_commands("zzm1 1"), "zzm1 1");
-        assert_eq!(collapse_repeated_commands("M1e2 1E-2L3 3"), "M1e2 1E-2 3 3");
+    fn test_repeated_commands_drop_the_letter() {
+        assert_eq!(
+            optimize("M0 0c1 1 2 2 3 3c1 1 2 2 9 7"),
+            "M0 0c1 1 2 2 3 3 1 1 2 2 9 7"
+        );
+        assert_eq!(optimize("M0 0h1v1h.5h.5"), "M0 0h1v1h.5.5");
+        assert_eq!(optimize("M0 0zzm1 1"), "M0 0zzM1 1");
+    }
+
+    #[test]
+    fn test_syntax_errors_keep_the_path() {
+        // The first of these used to hang.
+        for d in [
+            "M0 0h1z5 5",
+            "M0 0L1 1#",
+            "M0 0L1",
+            "M0 0L1 foo",
+            "L1 1",
+            "5 5",
+            "none",
+            "M0 0\u{a0}L1 1",
+            "M0 0L1e999 1",
+        ] {
+            assert_eq!(optimize(d), d);
+        }
+    }
+
+    #[test]
+    fn test_rounding_errors_do_not_add_up() {
+        // 1000 steps of 0.0014 end at 1.4; rounding each step alone would end at 1.
+        let d = format!("M0 0{}", "l.0014 1".repeat(1000));
+        let Some(commands) = parse_path_data(&optimize(&d)) else {
+            panic!("invalid output");
+        };
+        let (x, _) = commands.last().unwrap().end().unwrap();
+        assert!((x - 1.4).abs() < 0.001, "ends at {x}");
     }
 
     #[test]

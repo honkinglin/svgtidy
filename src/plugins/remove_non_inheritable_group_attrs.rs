@@ -24,8 +24,6 @@ fn process_nodes(nodes: &mut Vec<Node>) {
 // Conservative subset of SVGO's removeNonInheritableGroupAttrs:
 // these presentation attrs do not inherit and do not apply to <g> itself.
 const NON_INHERITABLE_GROUP_ATTRS: &[&str] = &[
-    "clip-rule",
-    "fill-rule",
     "flood-color",
     "flood-opacity",
     "lighting-color",
@@ -42,7 +40,7 @@ mod tests {
     #[test]
     fn test_remove_non_inheritable_group_attrs() {
         let input = "<svg><g clip-rule=\"evenodd\" fill-rule=\"evenodd\" stop-color=\"#fff\"><rect/></g></svg>";
-        let expected = "<svg><g><rect/></g></svg>";
+        let expected = "<svg><g clip-rule=\"evenodd\" fill-rule=\"evenodd\"><rect/></g></svg>";
 
         let mut doc = parser::parse(input).unwrap();
         RemoveNonInheritableGroupAttrs.apply(&mut doc);

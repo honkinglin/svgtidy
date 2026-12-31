@@ -1,7 +1,5 @@
 use crate::tree::Node;
-use regex::Regex;
 use std::collections::HashSet;
-use std::sync::OnceLock;
 
 pub fn find_used_ids(node: &Node, used_ids: &mut HashSet<String>) {
     match node {
@@ -69,50 +67,53 @@ pub fn node_has_used_id(node: &Node, used_ids: &HashSet<String>) -> bool {
     }
 }
 
-fn extract_ids_from_value(value: &str, used_ids: &mut HashSet<String>) {
-    // 1. url(#id)
-    static URL_RE: OnceLock<Regex> = OnceLock::new();
-    let url_re = URL_RE.get_or_init(|| Regex::new(r"url\s*\(\s*#([^\s\)]+)\s*\)").unwrap());
-
-    for cap in url_re.captures_iter(value) {
-        if let Some(id) = cap.get(1) {
-            used_ids.insert(id.as_str().to_string());
-        }
-    }
-
-    // 2. plain #id references such as href, xlink:href, begin/end and ARIA idrefs
-    static HASH_REF_RE: OnceLock<Regex> = OnceLock::new();
-    let hash_ref_re =
-        HASH_REF_RE.get_or_init(|| Regex::new(r"#([A-Za-z_][A-Za-z0-9_.:-]*)").unwrap());
-
-    for cap in hash_ref_re.captures_iter(value) {
-        if let Some(id) = cap.get(1) {
-            used_ids.insert(id.as_str().to_string());
-        }
-    }
-}
-
-fn extract_ids_from_attr(key: &str, value: &str, used_ids: &mut HashSet<String>) {
-    extract_ids_from_value(value, used_ids);
-
-    let is_idref_list_attr = matches!(
-        key,
+/// True for attributes that hold a list of ids without `#`.
+pub fn is_idref_list_attr(name: &str) -> bool {
+    matches!(
+        name,
         "aria-labelledby"
             | "aria-describedby"
             | "aria-owns"
             | "aria-controls"
             | "aria-flowto"
             | "aria-activedescendant"
-    );
+    )
+}
 
-    if !is_idref_list_attr {
-        return;
+/// Finds the `#id` references in a value such as `#id`, `url(#id)` or `url("#id")`, as byte
+/// ranges of the ids. Colors look the same and are included.
+pub fn hash_references(value: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut pos = 0;
+    while let Some(hash) = value[pos..].find('#') {
+        let start = pos + hash + 1;
+        let end = value[start..]
+            .find(|c: char| c.is_whitespace() || "\"'(),;#".contains(c))
+            .map_or(value.len(), |len| start + len);
+        ranges.push(start..end);
+        pos = end;
+    }
+    ranges
+}
+
+/// The id in one part of a `begin` or `end` list, such as `button` in `button.click+1s`.
+pub fn timing_reference(part: &str) -> Option<&str> {
+    let (id, event) = part.trim().split_once('.')?;
+    // `.5s` and `1.5s` are times.
+    let is_id = !id.is_empty() && event.starts_with(|c: char| c.is_ascii_alphabetic());
+    is_id.then_some(id)
+}
+
+fn extract_ids_from_attr(key: &str, value: &str, used_ids: &mut HashSet<String>) {
+    for range in hash_references(value) {
+        used_ids.insert(value[range].to_string());
     }
 
-    for token in value
-        .split(|c: char| c.is_ascii_whitespace() || c == ',' || c == ';')
-        .filter(|token| !token.is_empty())
-    {
-        used_ids.insert(token.to_string());
+    if is_idref_list_attr(key) {
+        used_ids.extend(value.split_whitespace().map(str::to_string));
+    }
+    if matches!(key, "begin" | "end") {
+        let references = value.split(';').filter_map(timing_reference);
+        used_ids.extend(references.map(str::to_string));
     }
 }

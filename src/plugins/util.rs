@@ -36,6 +36,82 @@ pub fn format_number(n: f64, precision: usize, strip_leading_zero: bool) -> Stri
     s
 }
 
+/// Reads the numbers in path data and transform lists, which may follow each other without a
+/// separator (`10-5`, `1.5.5`).
+pub struct NumberLexer<'a> {
+    input: &'a str,
+    pub pos: usize,
+}
+
+impl<'a> NumberLexer<'a> {
+    pub fn new(input: &'a str) -> Self {
+        Self { input, pos: 0 }
+    }
+
+    pub fn peek(&self) -> Option<u8> {
+        self.input.as_bytes().get(self.pos).copied()
+    }
+
+    pub fn skip_ws_comma(&mut self) {
+        while self
+            .peek()
+            .is_some_and(|c| c.is_ascii_whitespace() || c == b',')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn skip_sign(&mut self) {
+        if matches!(self.peek(), Some(b'+' | b'-')) {
+            self.pos += 1;
+        }
+    }
+
+    /// Reads a finite number.
+    pub fn read_number(&mut self) -> Option<f64> {
+        self.skip_ws_comma();
+        let start = self.pos;
+        let mut seen_dot = false;
+        let mut seen_exp = false;
+        self.skip_sign();
+        while let Some(c) = self.peek() {
+            match c {
+                b'0'..=b'9' => self.pos += 1,
+                b'.' if !seen_dot && !seen_exp => {
+                    seen_dot = true;
+                    self.pos += 1;
+                }
+                b'e' | b'E' if !seen_exp => {
+                    seen_exp = true;
+                    self.pos += 1;
+                    self.skip_sign();
+                }
+                _ => break,
+            }
+        }
+        let number: f64 = self.input[start..self.pos].parse().ok()?;
+        number.is_finite().then_some(number)
+    }
+
+    pub fn read_point(&mut self, base_x: f64, base_y: f64) -> Option<(f64, f64)> {
+        let x = self.read_number()?;
+        let y = self.read_number()?;
+        Some((base_x + x, base_y + y))
+    }
+
+    /// Reads an arc flag, a single `0` or `1` that needs no separator after it.
+    pub fn read_flag(&mut self) -> Option<bool> {
+        self.skip_ws_comma();
+        let flag = match self.peek()? {
+            b'0' => false,
+            b'1' => true,
+            _ => return None,
+        };
+        self.pos += 1;
+        Some(flag)
+    }
+}
+
 /// Animation elements, which change attributes of their parent or of the element they `href`.
 pub fn is_animation_element(name: &str) -> bool {
     matches!(
@@ -71,6 +147,174 @@ fn collect_animated_ids(nodes: &[Node], ids: &mut HashSet<String>) {
             collect_animated_ids(&elem.children, ids);
         }
     }
+}
+
+/// Presentation properties that some element passes on to others: set, as an attribute or in
+/// `style`, on an element with child elements or on a `<use>`.
+///
+/// Removing a default value (`stroke="none"`, `stroke-width="1"`) is only safe for properties
+/// that are not in here, because the element would inherit the other value instead.
+pub struct InheritedProperties {
+    names: HashSet<String>,
+    /// With a stylesheet, any property may be set anywhere.
+    has_stylesheet: bool,
+}
+
+impl InheritedProperties {
+    pub fn collect(nodes: &[Node]) -> Self {
+        let mut properties = Self {
+            names: HashSet::new(),
+            has_stylesheet: has_element(nodes, "style"),
+        };
+        properties.visit(nodes);
+        properties
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.has_stylesheet || self.names.contains(name)
+    }
+
+    pub fn has_stylesheet(&self) -> bool {
+        self.has_stylesheet
+    }
+
+    fn visit(&mut self, nodes: &[Node]) {
+        for node in nodes {
+            let Node::Element(elem) = node else { continue };
+            let has_child_elements = elem.children.iter().any(|c| matches!(c, Node::Element(_)));
+            if has_child_elements || elem.name == "use" {
+                self.names.extend(elem.attributes.keys().cloned());
+                if let Some(style) = elem.attributes.get("style") {
+                    let names = style.split(';').filter_map(|d| d.split_once(':'));
+                    self.names
+                        .extend(names.map(|(name, _)| name.trim().to_string()));
+                }
+            }
+            self.visit(&elem.children);
+        }
+    }
+}
+
+/// True if an element with this name exists anywhere in the tree.
+pub fn has_element(nodes: &[Node], name: &str) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Element(elem) => elem.name == name || has_element(&elem.children, name),
+        _ => false,
+    })
+}
+
+/// Splits CSS declarations (`fill:red;stroke:blue`) into names and values. Returns None for
+/// anything that is not simple, which callers leave as it is.
+pub fn parse_declarations(css: &str) -> Option<Vec<(String, String)>> {
+    // Text is stored as written in the file, so the `;` of a reference like `&quot;` would be
+    // taken for the end of a declaration.
+    if css.contains('&') {
+        return None;
+    }
+
+    let mut declarations = Vec::new();
+    let mut start = 0;
+    let mut paren_depth = 0usize;
+    let mut quote: Option<char> = None;
+
+    for (idx, ch) in css.char_indices() {
+        if let Some(active_quote) = quote {
+            if ch == active_quote {
+                quote = None;
+            }
+            continue;
+        }
+
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.checked_sub(1)?,
+            ';' if paren_depth == 0 => {
+                parse_declaration(&css[start..idx], &mut declarations)?;
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+
+    if quote.is_some() || paren_depth != 0 {
+        return None;
+    }
+
+    parse_declaration(&css[start..], &mut declarations)?;
+    Some(declarations)
+}
+
+fn parse_declaration(raw: &str, declarations: &mut Vec<(String, String)>) -> Option<()> {
+    let declaration = raw.trim();
+    if declaration.is_empty() {
+        return Some(());
+    }
+
+    let (key, value) = declaration.split_once(':')?;
+    let (key, value) = (key.trim(), value.trim());
+    if key.is_empty() || value.is_empty() {
+        return None;
+    }
+
+    declarations.push((key.to_string(), value.to_string()));
+    Some(())
+}
+
+/// The CSS in a `<style>` element, if it reads the same inside and outside of CDATA. Callers
+/// parse it and write it back as plain text or into an attribute.
+pub fn simple_style_text(children: &[Node]) -> Option<String> {
+    let mut css = String::new();
+    for child in children {
+        let (Node::Text(text) | Node::Cdata(text)) = child else {
+            return None;
+        };
+        css.push_str(text);
+    }
+    (!css.contains(['&', '<'])).then_some(css)
+}
+
+/// The selectors of all `<style>` elements, for checking what a stylesheet depends on.
+/// Declarations are left out, so `stroke-linejoin` is not mistaken for a selector.
+pub fn stylesheet_selectors(nodes: &[Node]) -> String {
+    let mut selectors = String::new();
+    collect_selectors(nodes, &mut selectors);
+    selectors
+}
+
+fn collect_selectors(nodes: &[Node], selectors: &mut String) {
+    for node in nodes {
+        let Node::Element(elem) = node else { continue };
+        if elem.name == "style" {
+            for child in &elem.children {
+                let (Node::Text(css) | Node::Cdata(css)) = child else {
+                    continue;
+                };
+                let css = css.replace("&gt;", ">");
+                let blocks: Vec<&str> = css.split('{').collect();
+                for block in &blocks[..blocks.len() - 1] {
+                    let selector = block.rsplit(['}', ';']).next().unwrap_or(block);
+                    selectors.push_str(selector);
+                    selectors.push(' ');
+                }
+            }
+        }
+        collect_selectors(&elem.children, selectors);
+    }
+}
+
+/// True if a stylesheet may select elements by one of these element names, or in a way that can
+/// depend on the element name (attribute selectors, `:first-of-type`, ...).
+pub fn selectors_depend_on_names(selectors: &str, names: &[&str]) -> bool {
+    selectors.contains(['[', ':'])
+        || selectors
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '>' | '+' | '~' | '.' | '#'))
+            .any(|word| names.contains(&word))
+}
+
+/// True if a stylesheet may depend on which element is whose child or sibling.
+pub fn selectors_depend_on_structure(selectors: &str) -> bool {
+    selectors.contains(['>', '+', '~', ':', '['])
 }
 
 /// True if the element is animated, either by a child animation element or by one that

@@ -1,31 +1,49 @@
+use crate::plugins::collections::{find_used_ids, node_has_used_id};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
+use std::collections::HashSet;
 
 pub struct RemoveEmptyContainers;
 
 impl Plugin for RemoveEmptyContainers {
     fn apply(&self, doc: &mut Document) {
-        process_nodes(&mut doc.root);
+        let mut used_ids = HashSet::new();
+        for node in &doc.root {
+            find_used_ids(node, &mut used_ids);
+        }
+        process_nodes(&mut doc.root, "", &used_ids);
     }
 }
 
-fn process_nodes(nodes: &mut Vec<Node>) {
+fn process_nodes(nodes: &mut Vec<Node>, parent: &str, used_ids: &HashSet<String>) {
     for node in nodes.iter_mut() {
         if let Node::Element(elem) = node {
-            process_nodes(&mut elem.children);
+            process_nodes(&mut elem.children, &elem.name, used_ids);
         }
+    }
+
+    // An empty group can still be the child that <switch> picks.
+    if parent == "switch" {
+        return;
     }
 
     nodes.retain(|node| {
         let Node::Element(elem) = node else {
             return true;
         };
+        let has_filter = elem.attributes.contains_key("filter")
+            || elem
+                .attributes
+                .get("style")
+                .is_some_and(|style| style.contains("filter"));
 
-        if !is_empty_container(elem.name.as_str()) {
-            return true;
-        }
-
-        !elem.children.is_empty()
+        // An empty element still matters when something refers to it (an empty mask hides
+        // everything, an empty pattern can take its content from another one) or when it has a
+        // filter, which can draw without any input.
+        !is_empty_container(&elem.name)
+            || !elem.children.is_empty()
+            || has_filter
+            || node_has_used_id(node, used_ids)
     });
 }
 

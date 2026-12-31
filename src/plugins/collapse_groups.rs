@@ -1,30 +1,51 @@
+use crate::plugins::util::{animated_ids, selectors_depend_on_structure, stylesheet_selectors};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
+use std::collections::HashSet;
 
 pub struct CollapseGroups;
 
 impl Plugin for CollapseGroups {
     fn apply(&self, doc: &mut Document) {
+        if selectors_depend_on_structure(&stylesheet_selectors(&doc.root)) {
+            return;
+        }
+        let context = Context {
+            animated: animated_ids(&doc.root),
+            clip_path_uses: clip_path_has_use(&doc.root, false),
+        };
         // Pass "svg" as logical parent of roots
-        collapse_groups_in_nodes(&mut doc.root, "svg");
+        collapse_groups_in_nodes(&mut doc.root, "svg", &context);
     }
 }
 
-fn collapse_groups_in_nodes(nodes: &mut Vec<Node>, parent_name: &str) {
+struct Context {
+    animated: HashSet<String>,
+    /// Some `<clipPath>` contains a `<use>`, which must not refer to a group.
+    clip_path_uses: bool,
+}
+
+fn clip_path_has_use(nodes: &[Node], in_clip_path: bool) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Element(elem) => {
+            (in_clip_path && elem.name == "use")
+                || clip_path_has_use(&elem.children, in_clip_path || elem.name == "clipPath")
+        }
+        _ => false,
+    })
+}
+
+fn collapse_groups_in_nodes(nodes: &mut Vec<Node>, parent_name: &str, context: &Context) {
     // 1. Recurse (bottom-up processing)
     for node in nodes.iter_mut() {
         if let Node::Element(elem) = node {
-            collapse_groups_in_nodes(&mut elem.children, &elem.name);
+            collapse_groups_in_nodes(&mut elem.children, &elem.name, context);
         }
     }
 
     // 2. Collapse
-    let parent_prevents_unwrap = match parent_name {
-        "switch" | "foreignObject" => true,
-        _ => false,
-    };
-
-    if parent_prevents_unwrap {
+    // A group in a <clipPath> is an error and clips nothing; its children would.
+    if matches!(parent_name, "switch" | "foreignObject" | "clipPath") {
         return;
     }
 
@@ -32,7 +53,7 @@ fn collapse_groups_in_nodes(nodes: &mut Vec<Node>, parent_name: &str) {
 
     for node in nodes.drain(..) {
         if let Node::Element(mut elem) = node {
-            if can_move_group_id_to_child(&elem) {
+            if can_move_group_id_to_child(&elem, context) {
                 let id = elem.attributes.shift_remove("id").unwrap();
                 let child = elem.children.pop().unwrap();
 
@@ -57,7 +78,12 @@ fn can_unwrap_group(elem: &crate::tree::Element) -> bool {
     elem.name == "g" && elem.attributes.is_empty() && !has_group_semantic_children(elem)
 }
 
-fn can_move_group_id_to_child(elem: &crate::tree::Element) -> bool {
+fn can_move_group_id_to_child(elem: &crate::tree::Element, context: &Context) -> bool {
+    let is_animated = |id: &String| context.animated.contains(id);
+    if context.clip_path_uses || elem.attributes.get("id").is_some_and(is_animated) {
+        return false;
+    }
+
     if elem.name != "g" || has_group_semantic_children(elem) {
         return false;
     }

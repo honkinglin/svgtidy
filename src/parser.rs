@@ -1,7 +1,8 @@
 use crate::tree::{Document, Element, Node};
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::reader::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use xmlparser::{EntityDefinition, Token, Tokenizer};
 
 /// Upper bound on the size of any single expanded entity, and on all expansion in a document.
 /// Guards against "billion laughs" style entity bombs.
@@ -37,6 +38,9 @@ impl Entities {
             };
             let name = &after[..end];
             if let Some(value) = self.values.get(name) {
+                if value.contains('<') {
+                    return Err(format!("Entity &{}; with markup is not supported", name));
+                }
                 self.expanded += value.len();
                 if self.expanded > MAX_TOTAL_EXPANSION {
                     return Err("Entity expansion is too large".to_string());
@@ -56,154 +60,186 @@ impl Entities {
         Ok(Cow::Owned(out))
     }
 
-    fn declare(&mut self, name: &str, definition: EntityDefinition) -> Result<(), String> {
-        match definition {
-            EntityDefinition::EntityValue(value) => {
-                // Values may refer to entities declared earlier.
-                let value = self.expand(value.as_str())?.into_owned();
-                if value.len() > MAX_ENTITY_LEN {
-                    return Err(format!("Entity &{}; is too large", name));
-                }
-                self.values.insert(name.to_string(), value);
-            }
-            EntityDefinition::ExternalId(_) => {
-                self.external.insert(name.to_string());
-            }
+    fn declare(&mut self, declaration: EntityDeclaration) -> Result<(), String> {
+        // The first declaration of an entity is the binding one.
+        let name = declaration.name;
+        if self.values.contains_key(name) || self.external.contains(name) {
+            return Ok(());
         }
+        let Some(value) = declaration.value else {
+            self.external.insert(name.to_string());
+            return Ok(());
+        };
+
+        // Values may refer to entities declared earlier.
+        let value = self.expand(value)?.into_owned();
+        if value.len() > MAX_ENTITY_LEN {
+            return Err(format!("Entity &{}; is too large", name));
+        }
+        self.values.insert(name.to_string(), value);
         Ok(())
     }
 }
 
+struct EntityDeclaration<'a> {
+    name: &'a str,
+    /// None if the value is in another file.
+    value: Option<&'a str>,
+}
+
+/// The general entities that a DOCTYPE declares in its internal subset (`[...]`).
+fn entity_declarations(doctype: &str) -> Vec<EntityDeclaration<'_>> {
+    let mut declarations = Vec::new();
+    let mut rest = doctype;
+
+    // Quoted ids in front of the subset may contain anything.
+    while let Some(start) = rest.find(['[', '"', '\'']) {
+        let quote = &rest[start..start + 1];
+        rest = &rest[start + 1..];
+        if quote == "[" {
+            break;
+        }
+        rest = rest.split_once(quote).map_or("", |(_, after)| after);
+    }
+
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.split_once("-->").map_or("", |(_, after)| after);
+        } else if let Some(instruction) = rest.strip_prefix("<?") {
+            rest = instruction.split_once("?>").map_or("", |(_, after)| after);
+        } else {
+            let end = declaration_end(rest);
+            if let Some(entity) = rest[..end].strip_prefix("<!ENTITY") {
+                declarations.extend(entity_declaration(entity));
+            }
+            rest = &rest[end..];
+        }
+    }
+    declarations
+}
+
+/// Where the `>` is that closes a declaration; one in quotes does not.
+fn declaration_end(declaration: &str) -> usize {
+    let mut quote = None;
+    for (idx, ch) in declaration.char_indices() {
+        match (quote, ch) {
+            (None, '>') => return idx,
+            (None, '"' | '\'') => quote = Some(ch),
+            (Some(open), _) if open == ch => quote = None,
+            _ => {}
+        }
+    }
+    declaration.len()
+}
+
+/// Parses ` name "value"` or ` name SYSTEM "file"`. Returns None for parameter entities (`% name`),
+/// which can only be used inside the DOCTYPE.
+fn entity_declaration(declaration: &str) -> Option<EntityDeclaration<'_>> {
+    let (name, definition) = declaration.trim_start().split_once(char::is_whitespace)?;
+    if name == "%" {
+        return None;
+    }
+    let definition = definition.trim();
+    let value = ['"', '\''].iter().find_map(|&quote| {
+        definition
+            .strip_prefix(quote)
+            .and_then(|value| value.strip_suffix(quote))
+    });
+    Some(EntityDeclaration { name, value })
+}
+
 pub fn parse(text: &str) -> Result<Document, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut reader = Reader::from_str(text);
+    // A stray `&` is common in hand-written files, and is written back as it is.
+    reader.config_mut().allow_dangling_amp = true;
+
     let mut doc = Document::new();
     let mut element_stack: Vec<Element> = Vec::new();
-    let mut dtd_start: Option<usize> = None;
     let mut entities = Entities::default();
+    let mut has_root = false;
+    let mut end = 0;
 
-    for token in Tokenizer::from(text) {
-        let token = token.map_err(|e| e.to_string())?;
-        match token {
-            Token::ElementStart { prefix, local, .. } => {
-                let name = if prefix.is_empty() {
-                    local.as_str().to_string()
-                } else {
-                    format!("{}:{}", prefix.as_str(), local.as_str())
-                };
-                let element = Element::new(name);
+    // Text arrives in pieces, split at references.
+    let mut pending_text = 0..0;
+
+    loop {
+        let event = reader
+            .read_event()
+            .map_err(|error| format!("{error} at {}", position(text, reader.error_position())))?;
+        // The tree keeps text and attribute values as they are written in the file.
+        let start = end;
+        end = reader.buffer_position() as usize;
+        let raw = &text[start..end];
+
+        if matches!(event, Event::Text(_) | Event::GeneralRef(_)) {
+            if pending_text.is_empty() {
+                pending_text.start = start;
+            }
+            pending_text.end = end;
+            continue;
+        }
+        if !pending_text.is_empty() {
+            let content = &text[pending_text.clone()];
+            if let Some(current) = element_stack.last_mut() {
+                let content = entities.expand(content)?.into_owned();
+                current.children.push(Node::Text(content));
+            } else if !content.trim().is_empty() {
+                let position = position(text, pending_text.start as u64);
+                return Err(format!("Text outside of the root element at {position}"));
+            }
+            pending_text = 0..0;
+        }
+
+        match event {
+            Event::Start(ref tag) | Event::Empty(ref tag) => {
+                if element_stack.is_empty() && has_root {
+                    let position = position(text, start as u64);
+                    return Err(format!("More than one root element at {position}"));
+                }
+                has_root = true;
+                let element = parse_tag(tag, &mut entities)
+                    .map_err(|error| format!("{error} at {}", position(text, start as u64)))?;
                 element_stack.push(element);
-            }
-            Token::Attribute {
-                prefix,
-                local,
-                value,
-                ..
-            } => {
-                if let Some(current) = element_stack.last_mut() {
-                    let key = if prefix.is_empty() {
-                        local.as_str().to_string()
-                    } else {
-                        format!("{}:{}", prefix.as_str(), local.as_str())
-                    };
-                    let value = entities.expand(value.as_str())?.into_owned();
-                    current.attributes.insert(key, value);
+                if matches!(event, Event::Empty(_)) {
+                    close_element(&mut doc, &mut element_stack);
                 }
             }
-            Token::ElementEnd { end, .. } => {
-                match end {
-                    xmlparser::ElementEnd::Open => {
-                        // Just finished attributes, nothing to do
-                    }
-                    xmlparser::ElementEnd::Close(prefix, local) => {
-                        let name = if prefix.is_empty() {
-                            local.as_str().to_string()
-                        } else {
-                            format!("{}:{}", prefix.as_str(), local.as_str())
-                        };
-                        match element_stack.last() {
-                            Some(open) if open.name == name => {}
-                            Some(open) => {
-                                return Err(format!(
-                                    "Mismatched closing tag: expected </{}>, found </{}>",
-                                    open.name, name
-                                ));
-                            }
-                            None => return Err(format!("Unexpected closing tag </{}>", name)),
-                        }
-                        close_element(&mut doc, &mut element_stack);
-                    }
-                    xmlparser::ElementEnd::Empty => {
-                        close_element(&mut doc, &mut element_stack);
-                    }
-                }
-            }
-            Token::Text { text } => {
-                let content = entities.expand(text.as_str())?.into_owned();
-                // Simple whitespace heuristic: if just whitespace, maybe ignore?
-                // For now, keep everything to be safe.
-                if let Some(current) = element_stack.last_mut() {
-                    current.children.push(Node::Text(content));
-                } else {
-                    // Top level text? usually whitespace
-                    // doc.root.push(Node::Text(content));
-                }
-            }
-            Token::Comment { text, .. } => {
-                let content = text.as_str().to_string();
+            // The reader checks that the names match.
+            Event::End(_) => close_element(&mut doc, &mut element_stack),
+            Event::Comment(_) => {
+                let content = inner(raw, "<!--", "-->").to_string();
                 push_node(&mut doc, &mut element_stack, Node::Comment(content));
             }
-            Token::Cdata { text, .. } => {
-                push_node(
-                    &mut doc,
-                    &mut element_stack,
-                    Node::Cdata(text.as_str().to_string()),
-                );
+            Event::CData(_) => {
+                let content = inner(raw, "<![CDATA[", "]]>").to_string();
+                push_node(&mut doc, &mut element_stack, Node::Cdata(content));
             }
-            Token::Declaration { span, .. } => {
-                let raw = span.as_str();
-                let content = raw
-                    .strip_prefix("<?xml")
-                    .and_then(|value| value.strip_suffix("?>"))
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
+            Event::Decl(_) | Event::PI(_) => {
+                let content = inner(raw, "<?", "?>");
+                let (target, content) = content
+                    .split_once(|c: char| c.is_ascii_whitespace())
+                    .unwrap_or((content, ""));
+                let content = Some(content.trim())
+                    .filter(|content| !content.is_empty())
                     .map(str::to_string);
                 push_node(
                     &mut doc,
                     &mut element_stack,
-                    Node::ProcessingInstruction("xml".to_string(), content),
+                    Node::ProcessingInstruction(target.to_string(), content),
                 );
             }
-            Token::ProcessingInstruction {
-                target, content, ..
-            } => {
-                let t = target.as_str().to_string();
-                let c = content.map(|s| s.as_str().to_string());
-                push_node(
-                    &mut doc,
-                    &mut element_stack,
-                    Node::ProcessingInstruction(t, c),
-                );
-            }
-            Token::DtdStart { span, .. } => {
-                dtd_start = Some(span.start());
-            }
-            Token::DtdEnd { span } => {
-                if let Some(start) = dtd_start.take() {
-                    let raw = &text[start..span.end()];
-                    if let Some(content) = doctype_content(raw) {
-                        push_node(&mut doc, &mut element_stack, Node::Doctype(content));
-                    }
+            Event::DocType(_) => {
+                for declaration in entity_declarations(raw) {
+                    entities.declare(declaration)?;
                 }
-            }
-            Token::EmptyDtd { span, .. } => {
-                if let Some(content) = doctype_content(span.as_str()) {
+                if let Some(content) = doctype_content(raw) {
                     push_node(&mut doc, &mut element_stack, Node::Doctype(content));
                 }
             }
-            Token::EntityDeclaration {
-                name, definition, ..
-            } => {
-                entities.declare(name.as_str(), definition)?;
-            }
+            Event::Eof => break,
+            Event::Text(_) | Event::GeneralRef(_) => unreachable!("handled above"),
         }
     }
 
@@ -212,6 +248,49 @@ pub fn parse(text: &str) -> Result<Document, String> {
     }
 
     Ok(doc)
+}
+
+fn parse_tag(tag: &BytesStart, entities: &mut Entities) -> Result<Element, String> {
+    let mut element = Element::new(checked_name(tag.name().as_ref())?);
+    for attribute in tag.attributes() {
+        let attribute = attribute.map_err(|error| error.to_string())?;
+        let name = checked_name(attribute.key.as_ref())?;
+        let value: &str = &attribute.value;
+        if value.contains('<') {
+            return Err(format!("Unescaped < in the attribute {name}"));
+        }
+        let value = entities.expand(value)?.into_owned();
+        element.attributes.insert(name, value);
+    }
+    Ok(element)
+}
+
+/// The reader takes anything up to the next space for a name.
+fn checked_name(name: &str) -> Result<String, String> {
+    let is_start = |c: char| c.is_alphabetic() || matches!(c, '_' | ':') || !c.is_ascii();
+    let is_part = |c: char| is_start(c) || c.is_ascii_digit() || matches!(c, '-' | '.');
+    if name.starts_with(is_start) && name.chars().all(is_part) {
+        Ok(name.to_string())
+    } else {
+        Err(format!("Invalid name {name:?}"))
+    }
+}
+
+fn inner<'a>(raw: &'a str, prefix: &str, suffix: &str) -> &'a str {
+    let raw = raw.strip_prefix(prefix).unwrap_or(raw);
+    raw.strip_suffix(suffix).unwrap_or(raw)
+}
+
+/// `line:column` of a byte offset, for error messages.
+fn position(text: &str, offset: u64) -> String {
+    let before = &text.as_bytes()[..text.len().min(offset as usize)];
+    let line = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
+    let line_start = before.iter().rposition(|&byte| byte == b'\n');
+    let column = String::from_utf8_lossy(&before[line_start.map_or(0, |idx| idx + 1)..])
+        .chars()
+        .count()
+        + 1;
+    format!("{line}:{column}")
 }
 
 fn close_element(doc: &mut Document, element_stack: &mut Vec<Element>) {
@@ -280,6 +359,13 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_rejects_entities_with_markup() {
+        // The elements in the entity would end up as text in the tree.
+        let input = r#"<!DOCTYPE svg [<!ENTITY r "<rect id='a'/>">]><svg>&r;</svg>"#;
+        assert!(parse(input).is_err());
+    }
+
+    #[test]
     fn test_parse_rejects_entity_bombs() {
         let mut input = String::from("<!DOCTYPE svg [ <!ENTITY a0 \"xxxxxxxxxx\">");
         for i in 1..10 {
@@ -306,5 +392,58 @@ mod tests {
     fn test_parse_rejects_mismatched_closing_tag() {
         assert!(parse("<svg><g></svg>").is_err());
         assert!(parse("<svg></svg></g>").is_err());
+    }
+
+    #[test]
+    fn test_parse_keeps_text_as_written() {
+        let input = "<svg a=\"x &gt; 'y'\"><text> a &amp; b &#10;c </text><b><![CDATA[<&]]></b><!-- c --><?p q?></svg>";
+        let doc = parse(input).unwrap();
+        assert_eq!(printer::print(&doc), input);
+
+        let Node::Element(svg) = &doc.root[0] else {
+            panic!("no root element");
+        };
+        let Node::Element(text) = &svg.children[0] else {
+            panic!("no text element");
+        };
+        assert_eq!(text.children.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_doctype_with_tricky_subset() {
+        let input = "<!DOCTYPE svg PUBLIC \"[a\" 'b' [ <!-- <!ENTITY a \"comment\"> --> <!ENTITY % a \"parameter\"> <!ELEMENT svg ANY> <!ENTITY a 'x > y'> <!ENTITY a \"second\"> ]><svg>&a;</svg>";
+        let doc = parse(input).unwrap();
+        assert!(printer::print(&doc).ends_with("<svg>x > y</svg>"));
+    }
+
+    #[test]
+    fn test_parse_rejects_malformed_input() {
+        for input in [
+            "<svg/>text",
+            "<svg/><svg/>",
+            "<svg a=1/>",
+            "<svg a/>",
+            "<svg a=\"1\" a=\"2\"/>",
+            "<svg a=\"<\"/>",
+            "<svg><+path/></svg>",
+            "<svg><!-- </svg>",
+            "<svg",
+        ] {
+            assert!(parse(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn test_parse_errors_have_a_position() {
+        let error = parse("<svg>\n  <g a=\"<\"/></svg>").err().unwrap();
+        assert!(error.ends_with("at 2:3"), "{error}");
+    }
+
+    #[test]
+    fn test_parse_skips_byte_order_mark() {
+        assert_eq!(
+            printer::print(&parse("\u{feff}<svg>é</svg>").unwrap()),
+            "<svg>é</svg>"
+        );
     }
 }

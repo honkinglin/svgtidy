@@ -1,6 +1,6 @@
 [package]
 name = "svgtidy"
-version = "0.1.6"
+version = "0.2.0"
 edition = "2021"
 description = "High-performance SVG optimizer written in Rust"
 authors = ["Kyrie Lin"]
@@ -9,12 +9,14 @@ license = "MIT"
 readme = "README.md"
 keywords = ["svg", "optimizer", "wasm", "webassembly"]
 categories = ["multimedia::images", "wasm"]
+# Not needed to build the crate.
+exclude = ["/.github", "/fuzz", "/npm", "/pkg", "/tests/corpus", "/www"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-xmlparser = "0.13"
+quick-xml = "0.43.0"
 clap = { version = "4.4", features = ["derive"] }
 indexmap = "2.1"
 regex = "1.12.2"
@@ -25,6 +27,7 @@ js-sys = "0.3.83"
 
 [dev-dependencies]
 criterion = "0.8"
+resvg = "0.51.0"
 
 [[bench]]
 name = "bench_main"

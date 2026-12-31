@@ -1,6 +1,7 @@
 use crate::plugins::collections::{find_used_ids, node_has_used_id};
+use crate::plugins::util::{animated_ids, is_animated};
 use crate::plugins::Plugin;
-use crate::tree::{Document, Node};
+use crate::tree::{Document, Element, Node};
 use std::collections::HashSet;
 
 pub struct RemoveHiddenElems;
@@ -11,26 +12,42 @@ impl Plugin for RemoveHiddenElems {
         for node in &doc.root {
             find_used_ids(node, &mut used_ids);
         }
-        remove_hidden_elems_from_nodes(&mut doc.root, &used_ids);
-    }
-}
-
-fn remove_hidden_elems_from_nodes(nodes: &mut Vec<Node>, used_ids: &HashSet<String>) {
-    nodes.retain(|node| !should_remove_node(node, used_ids));
-
-    for node in nodes {
-        if let Node::Element(elem) = node {
-            remove_hidden_elems_from_nodes(&mut elem.children, used_ids);
+        let animated = animated_ids(&doc.root);
+        // The root stays, even with display="none": the output has to be an SVG.
+        for node in &mut doc.root {
+            if let Node::Element(root) = node {
+                remove_hidden_elems_from_nodes(root, &used_ids, &animated);
+            }
         }
     }
 }
 
-fn should_remove_node(node: &Node, used_ids: &HashSet<String>) -> bool {
+fn remove_hidden_elems_from_nodes(
+    parent: &mut Element,
+    used_ids: &HashSet<String>,
+    animated: &HashSet<String>,
+) {
+    // <switch> picks its first matching child, visible or not.
+    if parent.name != "switch" {
+        parent
+            .children
+            .retain(|node| !should_remove_node(node, used_ids, animated));
+    }
+
+    for node in &mut parent.children {
+        if let Node::Element(elem) = node {
+            remove_hidden_elems_from_nodes(elem, used_ids, animated);
+        }
+    }
+}
+
+fn should_remove_node(node: &Node, used_ids: &HashSet<String>, animated: &HashSet<String>) -> bool {
     let Node::Element(elem) = node else {
         return false;
     };
 
-    if node_has_used_id(node, used_ids) {
+    // An animation can make the element visible.
+    if node_has_used_id(node, used_ids) || is_animated(elem, animated) {
         return false;
     }
 

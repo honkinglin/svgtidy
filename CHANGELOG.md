@@ -1,6 +1,56 @@
 # Changelog
 
-## 0.1.6 (unreleased)
+## 0.2.0
+
+Every change is now checked by rendering about 850 SVGs before and after optimizing. Running the
+same test over 60,000 icons and illustrations found most of the bugs below.
+
+### Breaking
+
+- `removeDimensions` is now off by default, as in SVGO: without `width` and `height` an image
+  fills its container. Enable it with `--enable removeDimensions`. It also no longer touches
+  nested `<svg>` elements.
+- The parser rejects more malformed input (duplicate attributes, invalid names) and entities that
+  contain elements. The CLI reports an error; `optimize()` returns the input unchanged.
+
+### Fixed
+
+- **Some invalid paths, such as `M0 0h1z5 5`, made svgtidy hang.** Paths with syntax errors are
+  now left unchanged.
+- Paths: rounding could make almost closed arcs disappear or visibly move curves; such paths now
+  keep more decimals. Paths are never written longer than the original.
+- `cleanupIds` corrupted references to ids that start with another id (`#a1` and `#a10`), and
+  missed ids that start with a digit or that animations wait for (`begin="a.end"`).
+- `stroke="none"`, `fill="#000"`, `stroke-width` and other default values were removed where the
+  element would then inherit something else from a group, a `<use>` or a stylesheet.
+- `fill-rule` and `clip-rule` were removed from groups.
+- Transforms: lists without separators (`translate(10-5)`) were misread, scale factors were
+  rounded too much, and group transforms with a `transform-origin` were moved.
+- Elements were removed although they matter: empty masks and other empty elements that are
+  referenced, children of `<switch>`, hidden elements that an animation shows, spaces between
+  `<tspan>`s.
+- Shapes were converted and groups collapsed although a stylesheet selects them by name or
+  position.
+- CSS: `&quot;` and other references in styles were cut apart, `&` from CDATA was not escaped,
+  and stylesheets with `@import` or errors were merged into others.
+- `inlineStyles` let rules override others that should win: later rules in the stylesheet, ids over
+  classes, and rules in stylesheets it does not understand.
+- `convertColors` dropped the reference in `url(#a) rgb(255, 0, 0)`.
+- A `px` unit was removed where it makes the value invalid (`offset="0.5px"`), which gave the
+  value an effect.
+
+### Added
+
+- `convertColors` converts `rgb()` with percentages and `hsl()`.
+- Render tests, a corpus of real-world SVGs, and a fuzz target.
+
+### Changed
+
+- Smaller paths: letters and separators that are not needed are left out.
+- The parser is based on `quick-xml` instead of the unmaintained `xmlparser`. Errors have a line
+  and column.
+
+## 0.1.6
 
 0.1.5 was published to crates.io only; npm users go straight from 0.1.4 to 0.1.6, so both
 releases are listed here.

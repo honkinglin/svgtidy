@@ -1,4 +1,6 @@
-use crate::plugins::util::{animated_ids, is_animated};
+use crate::plugins::util::{
+    animated_ids, is_animated, selectors_depend_on_names, stylesheet_selectors,
+};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
 use regex::Regex;
@@ -9,6 +11,11 @@ pub struct ConvertShapeToPath;
 
 impl Plugin for ConvertShapeToPath {
     fn apply(&self, doc: &mut Document) {
+        // `rect { ... }` would no longer match, and `path { ... }` suddenly would.
+        let names = ["rect", "line", "polygon", "polyline", "path"];
+        if selectors_depend_on_names(&stylesheet_selectors(&doc.root), &names) {
+            return;
+        }
         let animated = animated_ids(&doc.root);
         convert_shapes_in_nodes(&mut doc.root, &animated);
     }

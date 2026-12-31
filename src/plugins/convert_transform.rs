@@ -1,3 +1,4 @@
+use crate::plugins::util::{round_to, NumberLexer};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::f64::consts::PI;
@@ -13,6 +14,14 @@ impl Default for ConvertTransform {
             float_precision: 3,
             deg_precision: 3,
         }
+    }
+}
+
+impl ConvertTransform {
+    /// Decimals for the scale and skew parts of a matrix. They are multiplied with coordinates,
+    /// so an error in them grows with the size of the drawing.
+    fn linear_precision(&self) -> usize {
+        self.float_precision + 2
     }
 }
 
@@ -78,7 +87,10 @@ impl Matrix {
 }
 
 fn optimize_transform(transform_str: &str, opts: &ConvertTransform) -> String {
-    let optimized = optimize_transform_combined(transform_str, opts);
+    // A list with an error is ignored as a whole: leave it as it is.
+    let Some(optimized) = optimize_transform_combined(transform_str, opts) else {
+        return transform_str.to_string();
+    };
     if optimized.is_empty() {
         return optimized;
     }
@@ -144,11 +156,11 @@ fn rotation_string(m: &Matrix, opts: &ConvertTransform) -> Option<String> {
     ))
 }
 
-fn optimize_transform_combined(transform_str: &str, opts: &ConvertTransform) -> String {
+fn optimize_transform_combined(transform_str: &str, opts: &ConvertTransform) -> Option<String> {
     // 1. Parse into list of matrices
-    let matrices = parse_transform(transform_str);
+    let matrices = parse_transform(transform_str)?;
     if matrices.is_empty() {
-        return String::new();
+        return Some(String::new());
     }
 
     // 2. Multiply all into one
@@ -158,9 +170,20 @@ fn optimize_transform_combined(transform_str: &str, opts: &ConvertTransform) -> 
     }
 
     // 3. Decompose / Stringify
-    // Check if identity
+    // Classify what will be written: rounding can turn the matrix into a simpler one.
+    let exact = combined;
+    let linear = |n| round_to(n, opts.linear_precision());
+    let offset = |n| round_to(n, opts.float_precision);
+    let combined = Matrix {
+        a: linear(exact.a),
+        b: linear(exact.b),
+        c: linear(exact.c),
+        d: linear(exact.d),
+        e: offset(exact.e),
+        f: offset(exact.f),
+    };
     if is_identity(&combined) {
-        return String::new();
+        return Some(String::new());
     }
 
     // Check for simple cases to stringify compactly
@@ -170,11 +193,11 @@ fn optimize_transform_combined(transform_str: &str, opts: &ConvertTransform) -> 
         && is_approx(combined.b, 0.0)
         && is_approx(combined.c, 0.0)
     {
-        return format!(
+        return Some(format!(
             "translate({} {})",
             format_num(combined.e, opts.float_precision),
             format_num(combined.f, opts.float_precision)
-        );
+        ));
     }
 
     // 2. Scale only (b=0, c=0, e=0, f=0)
@@ -184,30 +207,33 @@ fn optimize_transform_combined(transform_str: &str, opts: &ConvertTransform) -> 
         && is_approx(combined.f, 0.0)
     {
         if (combined.a - combined.d).abs() < f64::EPSILON {
-            return format!("scale({})", format_num(combined.a, opts.float_precision));
+            return Some(format!(
+                "scale({})",
+                format_num(combined.a, opts.linear_precision())
+            ));
         }
-        return format!(
+        return Some(format!(
             "scale({} {})",
-            format_num(combined.a, opts.float_precision),
-            format_num(combined.d, opts.float_precision)
-        );
+            format_num(combined.a, opts.linear_precision()),
+            format_num(combined.d, opts.linear_precision())
+        ));
     }
 
     let matrix = format!(
         "matrix({} {} {} {} {} {})",
-        format_num(combined.a, opts.float_precision),
-        format_num(combined.b, opts.float_precision),
-        format_num(combined.c, opts.float_precision),
-        format_num(combined.d, opts.float_precision),
+        format_num(combined.a, opts.linear_precision()),
+        format_num(combined.b, opts.linear_precision()),
+        format_num(combined.c, opts.linear_precision()),
+        format_num(combined.d, opts.linear_precision()),
         format_num(combined.e, opts.float_precision),
         format_num(combined.f, opts.float_precision)
     );
 
     // A rotation is usually shorter, and keeps the angle exact rather than rounding sin/cos.
-    match rotation_string(&combined, opts) {
+    Some(match rotation_string(&exact, opts) {
         Some(rotate) if rotate.len() <= matrix.len() => rotate,
         _ => matrix,
-    }
+    })
 }
 
 fn is_approx(a: f64, b: f64) -> bool {
@@ -227,173 +253,146 @@ fn format_num(n: f64, p: usize) -> String {
     crate::plugins::util::format_number(n, p, true)
 }
 
-fn parse_transform(s: &str) -> Vec<Matrix> {
-    parse_transform_manual(s)
-}
-
-fn parse_transform_manual(s: &str) -> Vec<Matrix> {
+/// Parses a transform list, or returns `None` if it has a syntax error.
+fn parse_transform(s: &str) -> Option<Vec<Matrix>> {
     let mut matrices = Vec::new();
-    let mut chars = s.char_indices().peekable();
+    let mut lexer = NumberLexer::new(s);
 
-    while let Some((_, c)) = chars.next() {
-        if c.is_ascii_alphabetic() {
-            // Read name
-            let mut name = String::new();
-            name.push(c);
-            while let Some((_, nc)) = chars.peek() {
-                if nc.is_ascii_alphabetic() {
-                    name.push(*nc);
-                    chars.next();
-                } else {
-                    break;
-                }
+    loop {
+        lexer.skip_ws_comma();
+        if lexer.peek().is_none() {
+            return Some(matrices);
+        }
+
+        let rest = &s[lexer.pos..];
+        let open = rest.find('(')?;
+        let name = rest[..open].trim();
+        lexer.pos += open + 1;
+
+        let mut args = Vec::new();
+        loop {
+            lexer.skip_ws_comma();
+            if lexer.peek()? == b')' {
+                lexer.pos += 1;
+                break;
             }
+            args.push(lexer.read_number()?);
+        }
+        let valid = match name {
+            "translate" | "scale" => matches!(args.len(), 1 | 2),
+            "rotate" => matches!(args.len(), 1 | 3),
+            "skewX" | "skewY" => args.len() == 1,
+            "matrix" => args.len() == 6,
+            _ => false,
+        };
+        if !valid {
+            return None;
+        }
 
-            // Skip to (
-            while let Some((_, nc)) = chars.peek() {
-                if *nc == '(' {
-                    chars.next();
-                    break;
-                }
-                chars.next();
+        match name {
+            "translate" => {
+                let tx = *args.get(0).unwrap_or(&0.0);
+                let ty = *args.get(1).unwrap_or(&0.0);
+                matrices.push(Matrix {
+                    a: 1.0,
+                    b: 0.0,
+                    c: 0.0,
+                    d: 1.0,
+                    e: tx,
+                    f: ty,
+                });
             }
-
-            // Read args
-            let mut args = Vec::new();
-            let mut cur_num = String::new();
-            while let Some((_, nc)) = chars.peek() {
-                if *nc == ')' {
-                    chars.next();
-                    break;
-                }
-                let cc = *nc;
-                if cc.is_numeric() || cc == '.' || cc == '-' || cc == 'e' || cc == 'E' {
-                    cur_num.push(cc);
-                    chars.next();
-                } else {
-                    if !cur_num.is_empty() {
-                        if let Ok(n) = cur_num.parse::<f64>() {
-                            args.push(n);
-                        }
-                        cur_num.clear();
-                    }
-                    chars.next(); // Skip separator
-                }
+            "scale" => {
+                let sx = *args.get(0).unwrap_or(&1.0);
+                let sy = *args.get(1).unwrap_or(&sx); // if 1 arg, scale(s, s)
+                matrices.push(Matrix {
+                    a: sx,
+                    b: 0.0,
+                    c: 0.0,
+                    d: sy,
+                    e: 0.0,
+                    f: 0.0,
+                });
             }
-            if !cur_num.is_empty() {
-                if let Ok(n) = cur_num.parse::<f64>() {
-                    args.push(n);
-                }
-            }
+            "rotate" => {
+                let angle = *args.get(0).unwrap_or(&0.0);
+                // cx, cy optional
+                let cx = *args.get(1).unwrap_or(&0.0);
+                let cy = *args.get(2).unwrap_or(&0.0);
 
-            match name.as_str() {
-                "translate" => {
-                    let tx = *args.get(0).unwrap_or(&0.0);
-                    let ty = *args.get(1).unwrap_or(&0.0);
-                    matrices.push(Matrix {
-                        a: 1.0,
-                        b: 0.0,
-                        c: 0.0,
-                        d: 1.0,
-                        e: tx,
-                        f: ty,
-                    });
-                }
-                "scale" => {
-                    let sx = *args.get(0).unwrap_or(&1.0);
-                    let sy = *args.get(1).unwrap_or(&sx); // if 1 arg, scale(s, s)
-                    matrices.push(Matrix {
-                        a: sx,
-                        b: 0.0,
-                        c: 0.0,
-                        d: sy,
-                        e: 0.0,
-                        f: 0.0,
-                    });
-                }
-                "rotate" => {
-                    let angle = *args.get(0).unwrap_or(&0.0);
-                    // cx, cy optional
-                    let cx = *args.get(1).unwrap_or(&0.0);
-                    let cy = *args.get(2).unwrap_or(&0.0);
+                let rad = angle * PI / 180.0;
+                let c = rad.cos();
+                let s = rad.sin();
 
-                    let rad = angle * PI / 180.0;
-                    let c = rad.cos();
-                    let s = rad.sin();
-
-                    // define rotate(a, cx, cy) as translate(cx, cy) rotate(a) translate(-cx, -cy)
-                    let mut m = Matrix::identity();
-                    if cx != 0.0 || cy != 0.0 {
-                        m = m.multiply(&Matrix {
-                            a: 1.0,
-                            b: 0.0,
-                            c: 0.0,
-                            d: 1.0,
-                            e: cx,
-                            f: cy,
-                        });
-                    }
+                // define rotate(a, cx, cy) as translate(cx, cy) rotate(a) translate(-cx, -cy)
+                let mut m = Matrix::identity();
+                if cx != 0.0 || cy != 0.0 {
                     m = m.multiply(&Matrix {
-                        a: c,
-                        b: s,
-                        c: -s,
-                        d: c,
-                        e: 0.0,
-                        f: 0.0,
-                    });
-                    if cx != 0.0 || cy != 0.0 {
-                        m = m.multiply(&Matrix {
-                            a: 1.0,
-                            b: 0.0,
-                            c: 0.0,
-                            d: 1.0,
-                            e: -cx,
-                            f: -cy,
-                        });
-                    }
-                    matrices.push(m);
-                }
-                "skewX" => {
-                    let a = *args.get(0).unwrap_or(&0.0);
-                    let rad = a * PI / 180.0;
-                    matrices.push(Matrix {
                         a: 1.0,
                         b: 0.0,
-                        c: rad.tan(),
-                        d: 1.0,
-                        e: 0.0,
-                        f: 0.0,
-                    });
-                }
-                "skewY" => {
-                    let a = *args.get(0).unwrap_or(&0.0);
-                    let rad = a * PI / 180.0;
-                    matrices.push(Matrix {
-                        a: 1.0,
-                        b: rad.tan(),
                         c: 0.0,
                         d: 1.0,
-                        e: 0.0,
-                        f: 0.0,
+                        e: cx,
+                        f: cy,
                     });
                 }
-                "matrix" => {
-                    if args.len() == 6 {
-                        matrices.push(Matrix {
-                            a: args[0],
-                            b: args[1],
-                            c: args[2],
-                            d: args[3],
-                            e: args[4],
-                            f: args[5],
-                        });
-                    }
+                m = m.multiply(&Matrix {
+                    a: c,
+                    b: s,
+                    c: -s,
+                    d: c,
+                    e: 0.0,
+                    f: 0.0,
+                });
+                if cx != 0.0 || cy != 0.0 {
+                    m = m.multiply(&Matrix {
+                        a: 1.0,
+                        b: 0.0,
+                        c: 0.0,
+                        d: 1.0,
+                        e: -cx,
+                        f: -cy,
+                    });
                 }
-                _ => {}
+                matrices.push(m);
             }
+            "skewX" => {
+                let a = *args.get(0).unwrap_or(&0.0);
+                let rad = a * PI / 180.0;
+                matrices.push(Matrix {
+                    a: 1.0,
+                    b: 0.0,
+                    c: rad.tan(),
+                    d: 1.0,
+                    e: 0.0,
+                    f: 0.0,
+                });
+            }
+            "skewY" => {
+                let a = *args.get(0).unwrap_or(&0.0);
+                let rad = a * PI / 180.0;
+                matrices.push(Matrix {
+                    a: 1.0,
+                    b: rad.tan(),
+                    c: 0.0,
+                    d: 1.0,
+                    e: 0.0,
+                    f: 0.0,
+                });
+            }
+            "matrix" => {
+                matrices.push(Matrix {
+                    a: args[0],
+                    b: args[1],
+                    c: args[2],
+                    d: args[3],
+                    e: args[4],
+                    f: args[5],
+                });
+            }
+            _ => return None,
         }
     }
-    matrices
 }
 
 #[cfg(test)]

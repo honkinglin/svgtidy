@@ -1,3 +1,4 @@
+use crate::plugins::util::parse_declarations;
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 
@@ -13,7 +14,7 @@ fn process_style(nodes: &mut Vec<Node>) {
     for node in nodes {
         if let Node::Element(elem) = node {
             if let Some(style_val) = elem.attributes.get("style").cloned() {
-                if let Some(declarations) = parse_style(&style_val) {
+                if let Some(declarations) = parse_declarations(&style_val) {
                     let mut remaining = Vec::new();
 
                     for (key, value) in declarations {
@@ -36,63 +37,6 @@ fn process_style(nodes: &mut Vec<Node>) {
             process_style(&mut elem.children);
         }
     }
-}
-
-fn parse_style(s: &str) -> Option<Vec<(String, String)>> {
-    let mut declarations = Vec::new();
-    let mut start = 0;
-    let mut paren_depth = 0usize;
-    let mut quote: Option<char> = None;
-
-    for (idx, ch) in s.char_indices() {
-        if let Some(active_quote) = quote {
-            if ch == active_quote {
-                quote = None;
-            }
-            continue;
-        }
-
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '(' => paren_depth += 1,
-            ')' => {
-                if paren_depth == 0 {
-                    return None;
-                }
-                paren_depth -= 1;
-            }
-            ';' if paren_depth == 0 => {
-                parse_declaration(&s[start..idx], &mut declarations)?;
-                start = idx + ch.len_utf8();
-            }
-            _ => {}
-        }
-    }
-
-    if quote.is_some() || paren_depth != 0 {
-        return None;
-    }
-
-    parse_declaration(&s[start..], &mut declarations)?;
-    Some(declarations)
-}
-
-fn parse_declaration(raw: &str, declarations: &mut Vec<(String, String)>) -> Option<()> {
-    let declaration = raw.trim();
-    if declaration.is_empty() {
-        return Some(());
-    }
-
-    let (key, value) = declaration.split_once(':')?;
-    let key = key.trim();
-    let value = value.trim();
-
-    if key.is_empty() || value.is_empty() {
-        return None;
-    }
-
-    declarations.push((key.to_string(), value.to_string()));
-    Some(())
 }
 
 fn should_convert_property(key: &str, value: &str) -> bool {

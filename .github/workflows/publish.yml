@@ -7,6 +7,9 @@ on:
     paths:
       - "Cargo.toml"
 
+permissions:
+  contents: write # for the tag and the GitHub release
+
 jobs:
   publish:
     name: Publish to Crates.io
@@ -40,8 +43,22 @@ jobs:
             echo "published=true" >> $GITHUB_OUTPUT
           fi
 
+      # Before publishing: a version can't be published twice.
+      - name: Get release notes from CHANGELOG.md
+        if: steps.check-publish.outputs.published == 'true'
+        run: ./scripts/release-notes.sh "${{ steps.get-version.outputs.version }}" > "$RUNNER_TEMP/notes.md"
+
       - name: Publish
         if: steps.check-publish.outputs.published == 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
         run: cargo publish
+
+      - name: Create the tag and the GitHub release
+        if: steps.check-publish.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.get-version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md"

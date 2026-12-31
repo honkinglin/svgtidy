@@ -27,9 +27,38 @@ jobs:
         run: cargo test --verbose
       - name: Check formatting
         run: cargo fmt -- --check
+      - name: Check that pkg is up to date
+        run: |
+          if [ "$(cat pkg/source-hash)" != "$(./scripts/pkg-source-hash.sh)" ]; then
+            echo "::error::pkg/ is out of date: run ./scripts/build-pkg.sh and commit the result"
+            exit 1
+          fi
       - name: Rebuild pkg
         run: ./scripts/build-pkg.sh
       # The wasm bytes differ between macOS and Linux builds, so comparing the rebuilt pkg with
       # the committed one can't work. Test the rebuilt package instead.
       - name: Test pkg
         run: npm --prefix npm test
+
+  fuzz:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      # A short run to catch what a change breaks; run it longer locally.
+      - name: Fuzz
+        run: |
+          mkdir -p fuzz/corpus/optimize
+          cargo +nightly fuzz run optimize fuzz/corpus/optimize tests/corpus/resvg test-cases -- \
+            -dict=fuzz/svg.dict -max_len=3000 -timeout=10 -max_total_time=120
+      - name: Upload the failing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore

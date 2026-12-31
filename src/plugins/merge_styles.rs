@@ -49,6 +49,26 @@ fn can_merge_style_element(elem: &Element) -> bool {
     elem.children
         .iter()
         .all(|child| matches!(child, Node::Text(_) | Node::Cdata(_)))
+        && is_self_contained(&collect_style_text(&elem.children))
+}
+
+/// False if the CSS would mean something else, or change what follows, with other CSS around it.
+fn is_self_contained(css: &str) -> bool {
+    // These only work at the start of a stylesheet.
+    if ["@import", "@charset", "@namespace"]
+        .iter()
+        .any(|rule| css.contains(rule))
+    {
+        return false;
+    }
+
+    // An error in one stylesheet must not swallow rules of the next one.
+    let count = |c: char| css.matches(c).count();
+    count('{') == count('}')
+        && count('(') == count(')')
+        && count('"') % 2 == 0
+        && count('\'') % 2 == 0
+        && css.matches("/*").count() == css.matches("*/").count()
 }
 
 fn append_style_contents(target: &mut Element, source: &Element) {
@@ -73,7 +93,8 @@ fn collect_style_text(children: &[Node]) -> String {
 
     for child in children {
         match child {
-            Node::Text(text) | Node::Cdata(text) => out.push_str(text),
+            Node::Text(text) => out.push_str(text),
+            Node::Cdata(text) => out.push_str(&text.replace('&', "&amp;").replace('<', "&lt;")),
             _ => {}
         }
     }

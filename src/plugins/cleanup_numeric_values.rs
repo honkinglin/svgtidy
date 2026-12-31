@@ -54,6 +54,14 @@ fn cleanup_element_numeric(elem: &mut Element, opts: &CleanupNumericValues) {
 
     for attr in numeric_attrs {
         if let Some(val) = elem.attributes.get_mut(attr) {
+            // These are numbers, not lengths: with a unit they are invalid and have no effect.
+            let is_length = !matches!(
+                attr,
+                "opacity" | "fill-opacity" | "stroke-opacity" | "offset"
+            );
+            if !is_length && val.trim().ends_with("px") {
+                continue;
+            }
             let new_val = cleanup_number(val, opts);
             *val = new_val;
         }

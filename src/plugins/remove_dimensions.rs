@@ -1,25 +1,20 @@
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 
+/// Removes `width` and `height` from the root `<svg>` when it has a `viewBox`. The image then fills
+/// its container instead of having a size of its own, so this is off by default.
 pub struct RemoveDimensions;
 
 impl Plugin for RemoveDimensions {
     fn apply(&self, doc: &mut Document) {
-        process_nodes(&mut doc.root);
-    }
-}
-
-fn process_nodes(nodes: &mut Vec<Node>) {
-    for node in nodes {
-        if let Node::Element(elem) = node {
-            if elem.name == "svg" {
-                if elem.attributes.contains_key("viewBox") {
+        // Only the root: a nested <svg> is laid out by its width and height.
+        for node in &mut doc.root {
+            if let Node::Element(elem) = node {
+                if elem.name == "svg" && elem.attributes.contains_key("viewBox") {
                     elem.attributes.shift_remove("width");
                     elem.attributes.shift_remove("height");
                 }
             }
-            // Usually only on root svg, but recursively correct for nested SVGs too.
-            process_nodes(&mut elem.children);
         }
     }
 }

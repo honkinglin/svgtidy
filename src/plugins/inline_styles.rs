@@ -1,3 +1,4 @@
+use crate::plugins::util::{parse_declarations, simple_style_text};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
 use std::collections::{HashMap, HashSet};
@@ -11,6 +12,11 @@ impl Plugin for InlineStyles {
             return;
         }
 
+        // A stylesheet that is not understood could override what is inlined.
+        if style_plans.len() != count_style_elements(&doc.root) {
+            return;
+        }
+
         let selectors: HashSet<SimpleSelector> = style_plans
             .iter()
             .flat_map(|plan| {
@@ -21,56 +27,57 @@ impl Plugin for InlineStyles {
             .collect();
 
         let matches = collect_selector_matches(&doc.root, &selectors);
+        let rules: Vec<&StyleRule> = style_plans.iter().flat_map(|plan| &plan.rules).collect();
+        let inlined = find_inlinable_rules(&rules, &matches);
 
-        let mut inline_actions: HashMap<Vec<usize>, Vec<Vec<(String, String)>>> = HashMap::new();
-        let mut style_updates: HashMap<Vec<usize>, Option<String>> = HashMap::new();
+        // The declarations of each element, with the specificity of the selector.
+        let mut declarations: HashMap<Vec<usize>, Vec<(u32, Vec<(String, String)>)>> =
+            HashMap::new();
         let mut inlined_classes: HashMap<Vec<usize>, Vec<String>> = HashMap::new();
         let mut remaining_classes = HashSet::new();
 
-        for plan in style_plans {
-            let mut remaining_rules = Vec::new();
-
-            for rule in plan.rules {
-                let mut remaining_selectors = Vec::new();
-
-                for selector in &rule.selectors {
-                    let Some(paths) = matches.get(selector) else {
-                        if let Some(name) = selector_class_name(selector) {
-                            remaining_classes.insert(name.clone());
-                        }
-                        remaining_selectors.push(selector.clone());
-                        continue;
-                    };
-
-                    if paths.len() == 1 {
-                        inline_actions
-                            .entry(paths[0].clone())
-                            .or_default()
-                            .push(rule.declarations.clone());
-                        if let Some(name) = selector_class_name(selector) {
-                            inlined_classes
-                                .entry(paths[0].clone())
-                                .or_default()
-                                .push(name.clone());
-                        }
-                    } else {
-                        if let Some(name) = selector_class_name(selector) {
-                            remaining_classes.insert(name.clone());
-                        }
-                        remaining_selectors.push(selector.clone());
-                    }
+        for (rule, inlined) in rules.iter().zip(&inlined) {
+            for selector in &rule.selectors {
+                let class_name = selector_class_name(selector);
+                if !inlined {
+                    remaining_classes.extend(class_name.cloned());
+                    continue;
                 }
-
-                if !remaining_selectors.is_empty() {
-                    remaining_rules.push(format_rule(&remaining_selectors, &rule.declarations));
+                let path = &matches[selector][0];
+                declarations
+                    .entry(path.clone())
+                    .or_default()
+                    .push((specificity(selector), rule.declarations.clone()));
+                if let Some(name) = class_name {
+                    inlined_classes
+                        .entry(path.clone())
+                        .or_default()
+                        .push(name.clone());
                 }
             }
+        }
 
-            if remaining_rules.is_empty() {
-                style_updates.insert(plan.path, None);
-            } else {
-                style_updates.insert(plan.path, Some(remaining_rules.join("")));
-            }
+        let inline_actions: HashMap<Vec<usize>, Vec<Vec<(String, String)>>> = declarations
+            .into_iter()
+            .map(|(path, mut rule_sets)| {
+                // The sort is stable: with equal specificity the later rule wins.
+                rule_sets.sort_by_key(|(specificity, _)| *specificity);
+                (path, rule_sets.into_iter().map(|(_, set)| set).collect())
+            })
+            .collect();
+
+        let mut style_updates: HashMap<Vec<usize>, Option<String>> = HashMap::new();
+        let mut inlined = inlined.iter();
+        for plan in &style_plans {
+            let remaining: String = plan
+                .rules
+                .iter()
+                .zip(&mut inlined)
+                .filter(|(_, inlined)| !**inlined)
+                .map(|(rule, _)| format_rule(&rule.selectors, &rule.declarations))
+                .collect();
+            let update = (!remaining.is_empty()).then_some(remaining);
+            style_updates.insert(plan.path.clone(), update);
         }
 
         apply_inline_actions(&mut doc.root, &inline_actions, &mut Vec::new());
@@ -81,6 +88,68 @@ impl Plugin for InlineStyles {
             &mut Vec::new(),
         );
         rewrite_style_elements(&mut doc.root, &style_updates, &mut Vec::new());
+    }
+}
+
+/// Which rules can move into `style` attributes. Those override every rule that stays in a
+/// stylesheet, so an element takes either all of the rules that match it or none.
+fn find_inlinable_rules(
+    rules: &[&StyleRule],
+    matches: &HashMap<SimpleSelector, Vec<Vec<usize>>>,
+) -> Vec<bool> {
+    let paths = |rule: &StyleRule| -> Vec<Vec<usize>> {
+        let paths = rule.selectors.iter().filter_map(|s| matches.get(s));
+        paths.flatten().cloned().collect()
+    };
+
+    // A rule for several elements would have to be repeated.
+    let mut inlinable: Vec<bool> = rules
+        .iter()
+        .map(|rule| {
+            let mut selectors = rule.selectors.iter();
+            selectors.all(|s| matches.get(s).is_some_and(|paths| paths.len() == 1))
+        })
+        .collect();
+
+    loop {
+        let styled_by_stylesheet: HashSet<Vec<usize>> = rules
+            .iter()
+            .zip(&inlinable)
+            .filter(|(_, inlinable)| !**inlinable)
+            .flat_map(|(rule, _)| paths(rule))
+            .collect();
+
+        let mut changed = false;
+        for (rule, inlinable) in rules.iter().zip(&mut inlinable) {
+            if *inlinable && paths(rule).iter().any(|p| styled_by_stylesheet.contains(p)) {
+                *inlinable = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return inlinable;
+        }
+    }
+}
+
+fn count_style_elements(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|node| match node {
+            Node::Element(elem) if elem.name == "style" => 1,
+            Node::Element(elem) => count_style_elements(&elem.children),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn specificity(selector: &SimpleSelector) -> u32 {
+    match selector {
+        SimpleSelector::Tag(_) => 1,
+        SimpleSelector::Class(_) => 10,
+        SimpleSelector::TagClass(..) => 11,
+        SimpleSelector::Id(_) => 100,
+        SimpleSelector::TagId(..) => 101,
     }
 }
 
@@ -132,7 +201,7 @@ fn build_style_plan(elem: &Element, path: Vec<usize>) -> Option<StylePlan> {
         return None;
     }
 
-    let css = collect_style_text(&elem.children)?;
+    let css = simple_style_text(&elem.children)?;
     let rules = parse_stylesheet(&css)?;
     if rules.is_empty() {
         return None;
@@ -150,19 +219,6 @@ fn style_attrs_supported(elem: &Element) -> bool {
             .is_some_and(|value| value == "text/css"),
         _ => false,
     }
-}
-
-fn collect_style_text(children: &[Node]) -> Option<String> {
-    let mut out = String::new();
-
-    for child in children {
-        match child {
-            Node::Text(text) | Node::Cdata(text) => out.push_str(text),
-            _ => return None,
-        }
-    }
-
-    Some(out)
 }
 
 fn parse_stylesheet(css: &str) -> Option<Vec<StyleRule>> {
@@ -290,63 +346,6 @@ fn is_ident(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.'))
-}
-
-fn parse_declarations(body: &str) -> Option<Vec<(String, String)>> {
-    let mut declarations = Vec::new();
-    let mut start = 0usize;
-    let mut paren_depth = 0usize;
-    let mut quote: Option<char> = None;
-
-    for (idx, ch) in body.char_indices() {
-        if let Some(active_quote) = quote {
-            if ch == active_quote {
-                quote = None;
-            }
-            continue;
-        }
-
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '(' => paren_depth += 1,
-            ')' => {
-                if paren_depth == 0 {
-                    return None;
-                }
-                paren_depth -= 1;
-            }
-            ';' if paren_depth == 0 => {
-                parse_declaration(&body[start..idx], &mut declarations)?;
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-
-    if quote.is_some() || paren_depth != 0 {
-        return None;
-    }
-
-    parse_declaration(&body[start..], &mut declarations)?;
-    Some(declarations)
-}
-
-fn parse_declaration(raw: &str, declarations: &mut Vec<(String, String)>) -> Option<()> {
-    let declaration = raw.trim();
-    if declaration.is_empty() {
-        return Some(());
-    }
-
-    let (key, value) = declaration.split_once(':')?;
-    let key = key.trim();
-    let value = value.trim();
-
-    if key.is_empty() || value.is_empty() {
-        return None;
-    }
-
-    declarations.push((key.to_string(), value.to_string()));
-    Some(())
 }
 
 fn collect_selector_matches(
@@ -696,10 +695,10 @@ mod tests {
     }
 
     #[test]
-    fn test_keep_non_inlined_selector_from_group() {
+    fn test_keep_rule_with_several_matches() {
         let input = "<svg><style>.a,.b{fill:red}</style><rect class=\"a\"/><circle class=\"b\"/><path class=\"b\"/></svg>";
         let expected =
-            "<svg><style>.b{fill:red}</style><rect style=\"fill:red\"/><circle class=\"b\"/><path class=\"b\"/></svg>";
+            "<svg><style>.a,.b{fill:red}</style><rect class=\"a\"/><circle class=\"b\"/><path class=\"b\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
         InlineStyles.apply(&mut doc);

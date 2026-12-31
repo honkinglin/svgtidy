@@ -35,6 +35,7 @@ pub struct PluginDescriptor {
     pub enabled_by_default: bool,
 }
 
+/// All plugins, in the order they run.
 const PLUGIN_DESCRIPTORS: &[PluginDescriptor] = &[
     PluginDescriptor {
         name: "removeDoctype",
@@ -98,31 +99,46 @@ const PLUGIN_DESCRIPTORS: &[PluginDescriptor] = &[
         enabled_by_default: true,
     },
     PluginDescriptor {
-        name: "removeUselessStrokeAndFill",
-        enabled_by_default: true,
-    },
-    PluginDescriptor {
         name: "cleanupEnableBackground",
         enabled_by_default: true,
     },
     PluginDescriptor {
         name: "removeDimensions",
+        // Without width and height the image no longer has a size of its own.
+        enabled_by_default: false,
+    },
+    // Normalize values first: the plugins below compare them.
+    PluginDescriptor {
+        name: "removeEmptyAttrs",
         enabled_by_default: true,
     },
     PluginDescriptor {
-        name: "moveGroupAttrsToElems",
+        name: "convertColors",
         enabled_by_default: true,
     },
     PluginDescriptor {
-        name: "moveElemsAttrsToGroup",
+        name: "cleanupNumericValues",
+        enabled_by_default: true,
+    },
+    PluginDescriptor {
+        name: "cleanupListOfValues",
+        enabled_by_default: true,
+    },
+    PluginDescriptor {
+        name: "removeUselessStrokeAndFill",
         enabled_by_default: true,
     },
     PluginDescriptor {
         name: "convertOneStopGradients",
         enabled_by_default: true,
     },
+    // Then remove elements and ids, which lets more groups collapse.
     PluginDescriptor {
-        name: "cleanupIds",
+        name: "removeHiddenElems",
+        enabled_by_default: true,
+    },
+    PluginDescriptor {
+        name: "removeEmptyText",
         enabled_by_default: true,
     },
     PluginDescriptor {
@@ -134,11 +150,28 @@ const PLUGIN_DESCRIPTORS: &[PluginDescriptor] = &[
         enabled_by_default: true,
     },
     PluginDescriptor {
-        name: "removeHiddenElems",
+        name: "cleanupIds",
         enabled_by_default: true,
     },
     PluginDescriptor {
-        name: "removeEmptyText",
+        name: "removeNonInheritableGroupAttrs",
+        enabled_by_default: true,
+    },
+    PluginDescriptor {
+        name: "removeUnknownsAndDefaults",
+        enabled_by_default: true,
+    },
+    // From here to collapseGroups: see GROUP_PLUGINS.
+    PluginDescriptor {
+        name: "convertTransform",
+        enabled_by_default: true,
+    },
+    PluginDescriptor {
+        name: "moveElemsAttrsToGroup",
+        enabled_by_default: true,
+    },
+    PluginDescriptor {
+        name: "moveGroupAttrsToElems",
         enabled_by_default: true,
     },
     PluginDescriptor {
@@ -158,36 +191,8 @@ const PLUGIN_DESCRIPTORS: &[PluginDescriptor] = &[
         enabled_by_default: true,
     },
     PluginDescriptor {
-        name: "convertTransform",
-        enabled_by_default: true,
-    },
-    PluginDescriptor {
-        name: "cleanupNumericValues",
-        enabled_by_default: true,
-    },
-    PluginDescriptor {
-        name: "cleanupListOfValues",
-        enabled_by_default: true,
-    },
-    PluginDescriptor {
-        name: "removeUnknownsAndDefaults",
-        enabled_by_default: true,
-    },
-    PluginDescriptor {
-        name: "removeNonInheritableGroupAttrs",
-        enabled_by_default: true,
-    },
-    PluginDescriptor {
         name: "mergePaths",
         enabled_by_default: false,
-    },
-    PluginDescriptor {
-        name: "convertColors",
-        enabled_by_default: true,
-    },
-    PluginDescriptor {
-        name: "removeEmptyAttrs",
-        enabled_by_default: true,
     },
     PluginDescriptor {
         name: "removeUnusedNS",
@@ -209,9 +214,38 @@ pub fn plugin_descriptors() -> &'static [PluginDescriptor] {
 
 pub fn apply_default_pipeline(doc: &mut Document, options: &OptimizeOptions) {
     let features = document_features(doc);
-    for plugin in resolve_plugins(options, &features) {
+    let plugins = resolve_plugins(options, &features);
+    let (first, last) = GROUP_PLUGINS;
+    let start = plugins.partition_point(|(index, _)| *index < plugin_index(first));
+    let end = plugins.partition_point(|(index, _)| *index <= plugin_index(last));
+
+    for (_, plugin) in &plugins[..start] {
         plugin.apply(doc);
     }
+    for _ in 0..MAX_GROUP_PASSES {
+        let before = features.has_group.then(|| doc.root.clone());
+        for (_, plugin) in &plugins[start..end] {
+            plugin.apply(doc);
+        }
+        if before.is_none_or(|before| before == doc.root) {
+            break;
+        }
+    }
+    for (_, plugin) in &plugins[end..] {
+        plugin.apply(doc);
+    }
+}
+
+/// The first and the last of the plugins that restructure groups. Collapsing one group can make
+/// another one collapsible, so these run until nothing changes.
+const GROUP_PLUGINS: (&str, &str) = ("convertTransform", "collapseGroups");
+const MAX_GROUP_PASSES: usize = 10;
+
+fn plugin_index(name: &str) -> usize {
+    plugin_descriptors()
+        .iter()
+        .position(|plugin| plugin.name == name)
+        .expect("the plugin is in the list")
 }
 
 pub fn unknown_plugin_names(options: &OptimizeOptions) -> Vec<String> {
@@ -231,12 +265,16 @@ pub fn unknown_plugin_names(options: &OptimizeOptions) -> Vec<String> {
     unknown
 }
 
-fn resolve_plugins(options: &OptimizeOptions, features: &DocumentFeatures) -> Vec<Box<dyn Plugin>> {
+fn resolve_plugins(
+    options: &OptimizeOptions,
+    features: &DocumentFeatures,
+) -> Vec<(usize, Box<dyn Plugin>)> {
     plugin_descriptors()
         .iter()
-        .filter(|descriptor| is_enabled(descriptor, options))
-        .filter(|descriptor| should_run_plugin(descriptor.name, features))
-        .map(|descriptor| build_plugin(descriptor.name, options.precision))
+        .enumerate()
+        .filter(|(_, descriptor)| is_enabled(descriptor, options))
+        .filter(|(_, descriptor)| should_run_plugin(descriptor.name, features))
+        .map(|(index, descriptor)| (index, build_plugin(descriptor.name, options.precision)))
         .collect()
 }
 

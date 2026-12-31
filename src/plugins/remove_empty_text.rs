@@ -5,33 +5,27 @@ pub struct RemoveEmptyText;
 
 impl Plugin for RemoveEmptyText {
     fn apply(&self, doc: &mut Document) {
-        // Default xml:space is "default" (which allows removing whitespace), unless "preserve"
+        // xml:space is "default", which allows removing whitespace, unless it says "preserve".
         remove_empty_text_from_nodes(&mut doc.root, false);
     }
 }
 
-fn remove_empty_text_from_nodes(nodes: &mut Vec<Node>, preserve_nums: bool) {
-    nodes.retain(|node| {
-        if let Node::Text(text) = node {
-            if !preserve_nums && text.trim().is_empty() {
-                return false;
-            }
-        }
-        true
-    });
+fn remove_empty_text_from_nodes(nodes: &mut Vec<Node>, preserve: bool) {
+    if !preserve {
+        nodes.retain(|node| !matches!(node, Node::Text(text) if text.trim().is_empty()));
+    }
 
     for node in nodes {
         if let Node::Element(elem) = node {
-            // Check xml:space attribute
-            let mut preserve = preserve_nums;
-            if let Some(val) = elem.attributes.get("xml:space") {
-                if val == "preserve" {
-                    preserve = true;
-                } else if val == "default" {
-                    preserve = false;
-                }
+            // Whitespace between <tspan>s is a visible space, and foreignObject holds HTML.
+            if matches!(elem.name.as_str(), "text" | "foreignObject") {
+                continue;
             }
-
+            let preserve = match elem.attributes.get("xml:space").map(String::as_str) {
+                Some("preserve") => true,
+                Some("default") => false,
+                _ => preserve,
+            };
             remove_empty_text_from_nodes(&mut elem.children, preserve);
         }
     }

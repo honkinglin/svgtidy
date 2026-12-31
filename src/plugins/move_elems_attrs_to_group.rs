@@ -1,3 +1,4 @@
+use crate::plugins::util::has_animation_child;
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 
@@ -12,7 +13,12 @@ impl Plugin for MoveElemsAttrsToGroup {
 fn process_nodes(nodes: &mut Vec<Node>) {
     for node in nodes {
         if let Node::Element(elem) = node {
-            if elem.name == "g" && !elem.children.is_empty() {
+            // Innermost groups first: what they collect can then move further up.
+            process_nodes(&mut elem.children);
+
+            // On an animation element, `fill` means something else.
+            let has_animation = has_animation_child(elem);
+            if elem.name == "g" && !elem.children.is_empty() && !has_animation {
                 // Check for common attributes in all Element children
                 // Ignore text/comments for this check?
                 // Usually applies if all *Element* children have it.
@@ -121,8 +127,6 @@ fn process_nodes(nodes: &mut Vec<Node>) {
                     }
                 }
             }
-
-            process_nodes(&mut elem.children);
         }
     }
 }

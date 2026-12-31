@@ -15,7 +15,7 @@ Compared to [SVGO](https://github.com/svg/svgo), `svgtidy` is designed to be fas
 
 ## ⚡ Features
 
-- **Blazing Fast**: Built with Rust, `xmlparser` and `rayon`.
+- **Blazing Fast**: Built with Rust, `quick-xml` and `rayon`.
 - **Batch Processing**: Parallel directory scanning and optimization.
 - **AST-based**: Robust DOM-like mutations.
 - **Configurable**: Toggle plugins, set precision, and precision formatting.
@@ -178,6 +178,8 @@ Options:
 
 *(And more...)*
 
+These are off by default, because they can change how an image looks or behaves; turn them on with `--enable`: `removeDimensions` (drops `width`/`height` when there is a `viewBox`, so the image fills its container), `removeRasterImages`, `mergePaths`.
+
 ## 📊 Benchmarks
 
 | Scenario | Input Size | svgtidy Time | vs SVGO (Node) |
@@ -185,7 +187,7 @@ Options:
 | **Simple Icon** | ~0.5 KB | **~16 µs** | **~100x Faster** |
 | **Complex SVG** | ~30 KB | **~1 ms** | **~50x Faster** |
 
-## � Development
+## 🛠 Development
 
 ### Build WASM locally
 
@@ -197,8 +199,16 @@ The JS test scripts use the package in `pkg/`. After changing Rust code, rebuild
 
 ### Running Tests
 
-- **Rust**: `cargo test`
+- **Rust**: `cargo test`. This includes a render test: every SVG in `test-cases/` and [`tests/corpus/`](tests/corpus/README.md) is rendered with [resvg](https://github.com/linebender/resvg) before and after optimizing, and the pixels are compared. Run it on your own files with `SVGTIDY_CORPUS=path/to/svgs cargo test --release --test render_test`.
 - **JS/WASM**: `npm --prefix npm test`
+- **Fuzzing** (needs nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)):
+
+  ```bash
+  mkdir -p fuzz/corpus/optimize
+  cargo +nightly fuzz run optimize fuzz/corpus/optimize tests/corpus/resvg test-cases -- -dict=fuzz/svg.dict -max_len=3000
+  ```
+
+  On macOS, put `RUSTFLAGS="-Clink-arg=-Wl,-undefined,dynamic_lookup"` in front and add `-s none` after `run`.
 
 ### Refreshing pkg
 
@@ -208,7 +218,7 @@ Regenerate the checked-in npm package with:
 ./scripts/build-pkg.sh
 ```
 
-The script builds the bundler target into `pkg/` and a Node.js target into `pkg/node/`, adds an `exports` map that picks the Node build under Node, and removes the `.gitignore` files `wasm-pack` creates so `pkg/` stays tracked in git. CI rebuilds `pkg/` and runs the JS tests against it, but does not check that the committed copy is up to date, so remember to commit it.
+The script builds the bundler target into `pkg/` and a Node.js target into `pkg/node/`, adds an `exports` map that picks the Node build under Node, and removes the `.gitignore` files `wasm-pack` creates so `pkg/` stays tracked in git. CI fails if `pkg/` was not rebuilt after a change to the sources (it compares `pkg/source-hash`), and runs the JS tests against a fresh build.
 
 ### Comparing Against SVGO
 
@@ -229,6 +239,12 @@ You can also point it at a specific file or directory and control the number of 
 ```bash
 npm --prefix npm run compare:svgo -- ../test-cases --iterations 50
 ```
+
+### Releasing
+
+1. In `CHANGELOG.md`, rename the `Unreleased` section to the new version.
+2. Set that version in `Cargo.toml`, run `./scripts/build-pkg.sh` and commit everything.
+3. Push to `main`. CI publishes to crates.io and npm, tags the commit and creates a GitHub release with the changelog section as its notes.
 
 ## 🤝 Contributing
 

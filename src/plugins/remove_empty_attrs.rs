@@ -16,7 +16,19 @@ fn remove_empty_attrs_in_nodes(nodes: &mut Vec<Node>) {
             // Special case: some attributes might be meaningful if empty?
             // Generally in SVG, empty attributes are ignored or valid but useless for display.
             // We'll remove them.
-            elem.attributes.retain(|_, v| !v.is_empty());
+            // Exceptions: an empty gradientTransform or patternTransform overrides the one of the
+            // element it references, and an empty condition is always false.
+            elem.attributes.retain(|name, value| {
+                !value.is_empty()
+                    || matches!(
+                        name.as_str(),
+                        "gradientTransform"
+                            | "patternTransform"
+                            | "requiredExtensions"
+                            | "requiredFeatures"
+                            | "systemLanguage"
+                    )
+            });
 
             remove_empty_attrs_in_nodes(&mut elem.children);
         }

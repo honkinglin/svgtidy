@@ -1,3 +1,4 @@
+use crate::plugins::util::InheritedProperties;
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
 use regex::Regex;
@@ -8,26 +9,21 @@ pub struct ConvertColors;
 
 impl Plugin for ConvertColors {
     fn apply(&self, doc: &mut Document) {
-        let has_style_element = document_has_style_element(&doc.root);
-        convert_colors_in_nodes(&mut doc.root, false, has_style_element);
+        let inherited = InheritedProperties::collect(&doc.root);
+        convert_colors_in_nodes(&mut doc.root, &inherited);
     }
 }
 
-fn convert_colors_in_nodes(
-    nodes: &mut Vec<Node>,
-    ancestor_has_fill: bool,
-    has_style_element: bool,
-) {
+fn convert_colors_in_nodes(nodes: &mut Vec<Node>, inherited: &InheritedProperties) {
     for node in nodes {
         if let Node::Element(elem) = node {
-            convert_element_colors(elem, ancestor_has_fill, has_style_element);
-            let child_has_fill = ancestor_has_fill || element_sets_fill(elem);
-            convert_colors_in_nodes(&mut elem.children, child_has_fill, has_style_element);
+            convert_element_colors(elem, inherited);
+            convert_colors_in_nodes(&mut elem.children, inherited);
         }
     }
 }
 
-fn convert_element_colors(elem: &mut Element, ancestor_has_fill: bool, has_style_element: bool) {
+fn convert_element_colors(elem: &mut Element, inherited: &InheritedProperties) {
     // Attributes that contain colors
     let color_attrs = [
         "fill",
@@ -45,8 +41,8 @@ fn convert_element_colors(elem: &mut Element, ancestor_has_fill: bool, has_style
         }
     }
 
-    if !has_style_element
-        && !ancestor_has_fill
+    // Black is the default, unless the element would inherit another color.
+    if !inherited.contains("fill")
         && elem
             .attributes
             .get("fill")
@@ -56,38 +52,30 @@ fn convert_element_colors(elem: &mut Element, ancestor_has_fill: bool, has_style
     }
 }
 
-fn document_has_style_element(nodes: &[Node]) -> bool {
-    nodes.iter().any(|node| match node {
-        Node::Element(elem) => elem.name == "style" || document_has_style_element(&elem.children),
-        _ => false,
-    })
-}
-
-fn element_sets_fill(elem: &Element) -> bool {
-    elem.attributes.contains_key("fill")
-        || elem
-            .attributes
-            .get("style")
-            .is_some_and(|style| style.contains("fill:"))
-}
-
 pub(crate) fn convert_color(val: &str) -> String {
     let lower = val.to_lowercase();
 
-    // 1. RGB conversion: rgb(r, g, b) -> #rrggbb
-    static RGB_RE: OnceLock<Regex> = OnceLock::new();
-    let rgb_re =
-        RGB_RE.get_or_init(|| Regex::new(r"rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)").unwrap());
+    // 1. rgb() and hsl() without alpha -> #rrggbb. The whole value has to match: a paint can
+    // also be `url(#a) rgb(0, 0, 0)`.
+    static FUNCTION_RE: OnceLock<Regex> = OnceLock::new();
+    let function_re = FUNCTION_RE.get_or_init(|| {
+        let number = r"\s*(\d+(?:\.\d+)?)(%?)\s*";
+        Regex::new(&format!(r"^\s*(rgb|hsl)\({number},{number},{number}\)\s*$")).unwrap()
+    });
 
-    if let Some(caps) = rgb_re.captures(&lower) {
-        if let (Ok(r), Ok(g), Ok(b)) = (
-            caps[1].parse::<u8>(),
-            caps[2].parse::<u8>(),
-            caps[3].parse::<u8>(),
-        ) {
-            let hex = to_hex(r, g, b);
-            // Check if named color is shorter? (Not strictly required for strict correctness, but good for optimization)
-            return hex;
+    if let Some(caps) = function_re.captures(&lower) {
+        let number = |idx: usize| caps[idx].parse::<f64>().unwrap_or(0.0);
+        let units = [&caps[3], &caps[5], &caps[7]];
+        let numbers = [number(2), number(4), number(6)];
+        let rgb = match (&caps[1], units) {
+            ("rgb", ["", "", ""]) => Some(numbers),
+            ("rgb", ["%", "%", "%"]) => Some(numbers.map(|n| n * 255.0 / 100.0)),
+            ("hsl", ["", "%", "%"]) => Some(hsl_to_rgb(numbers)),
+            _ => None,
+        };
+        if let Some(rgb) = rgb {
+            let [r, g, b] = rgb.map(|n| n.round().clamp(0.0, 255.0) as u8);
+            return to_hex(r, g, b);
         }
     }
 
@@ -133,6 +121,17 @@ pub(crate) fn convert_color(val: &str) -> String {
     }
 
     val.to_string()
+}
+
+/// Hue in degrees, saturation and lightness in percent; the result is in 0..=255.
+fn hsl_to_rgb([hue, saturation, lightness]: [f64; 3]) -> [f64; 3] {
+    let s = saturation.min(100.0) / 100.0;
+    let l = lightness.min(100.0) / 100.0;
+    [0.0, 8.0, 4.0].map(|offset| {
+        let k = (offset + hue / 30.0) % 12.0;
+        let a = s * l.min(1.0 - l);
+        (l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)) * 255.0
+    })
 }
 
 fn to_hex(r: u8, g: u8, b: u8) -> String {
@@ -229,5 +228,22 @@ mod tests {
         let mut doc = parser::parse(input).unwrap();
         ConvertColors.apply(&mut doc);
         assert_eq!(printer::print(&doc), expected);
+    }
+
+    #[test]
+    fn test_convert_color_functions() {
+        for (input, expected) in [
+            ("rgb(100%, 0%, 50%)", "#ff0080"),
+            ("RGB(300, 0, 0)", "#f00"),
+            ("hsl(120, 100%, 50%)", "#0f0"),
+            ("hsl(210, 50%, 40%)", "#369"),
+            ("hsl(0, 0%, 100%)", "#fff"),
+            // Not valid, or not only a color.
+            ("rgb(100%, 0, 0)", "rgb(100%, 0, 0)"),
+            ("url(#a) rgb(255, 0, 0)", "url(#a) rgb(255, 0, 0)"),
+            ("rgba(255, 0, 0, .5)", "rgba(255, 0, 0, .5)"),
+        ] {
+            assert_eq!(convert_color(input), expected, "{input}");
+        }
     }
 }

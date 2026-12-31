@@ -1,4 +1,7 @@
-use crate::plugins::collections::{find_all_ids, find_external_ids, find_used_ids};
+use crate::plugins::collections::{
+    find_all_ids, find_external_ids, find_used_ids, hash_references, is_idref_list_attr,
+    timing_reference,
+};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::{HashMap, HashSet};
@@ -130,36 +133,26 @@ fn rewrite_attr_value(key: &str, value: &str, rename_map: &HashMap<String, Strin
         return value.to_string();
     }
 
-    if matches!(
-        key,
-        "aria-labelledby"
-            | "aria-describedby"
-            | "aria-owns"
-            | "aria-controls"
-            | "aria-flowto"
-            | "aria-activedescendant"
-    ) {
-        return value
-            .split_whitespace()
-            .map(|token| {
-                rename_map
-                    .get(token)
-                    .cloned()
-                    .unwrap_or_else(|| token.to_string())
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
+    if is_idref_list_attr(key) {
+        let new_id = |id| rename_map.get(id).map_or(id, String::as_str);
+        let ids: Vec<&str> = value.split_whitespace().map(new_id).collect();
+        return ids.join(" ");
     }
 
     if matches!(key, "begin" | "end") {
         return rewrite_timing_refs(value, rename_map);
     }
 
-    let mut rewritten = value.to_string();
-    for (old_id, new_id) in rename_map {
-        rewritten = rewritten.replace(&format!("url(#{old_id})"), &format!("url(#{new_id})"));
-        rewritten = rewritten.replace(&format!("#{old_id}"), &format!("#{new_id}"));
+    let mut rewritten = String::with_capacity(value.len());
+    let mut copied = 0;
+    for range in hash_references(value) {
+        if let Some(new_id) = rename_map.get(&value[range.clone()]) {
+            rewritten.push_str(&value[copied..range.start]);
+            rewritten.push_str(new_id);
+            copied = range.end;
+        }
     }
+    rewritten.push_str(&value[copied..]);
     rewritten
 }
 
@@ -168,9 +161,9 @@ fn rewrite_timing_refs(value: &str, rename_map: &HashMap<String, String>) -> Str
         .split(';')
         .map(|part| {
             let trimmed = part.trim();
-            if let Some((id, suffix)) = trimmed.split_once('.') {
+            if let Some(id) = timing_reference(trimmed) {
                 if let Some(new_id) = rename_map.get(id) {
-                    return format!("{new_id}.{suffix}");
+                    return format!("{new_id}{}", &trimmed[id.len()..]);
                 }
             }
             trimmed.to_string()

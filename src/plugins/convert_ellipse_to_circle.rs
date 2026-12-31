@@ -1,4 +1,6 @@
-use crate::plugins::util::{animated_ids, is_animated};
+use crate::plugins::util::{
+    animated_ids, is_animated, selectors_depend_on_names, stylesheet_selectors,
+};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::HashSet;
@@ -7,6 +9,10 @@ pub struct ConvertEllipseToCircle;
 
 impl Plugin for ConvertEllipseToCircle {
     fn apply(&self, doc: &mut Document) {
+        let names = ["ellipse", "circle"];
+        if selectors_depend_on_names(&stylesheet_selectors(&doc.root), &names) {
+            return;
+        }
         let animated = animated_ids(&doc.root);
         process_nodes(&mut doc.root, &animated);
     }

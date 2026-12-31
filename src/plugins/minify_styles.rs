@@ -1,4 +1,5 @@
 use super::convert_colors::convert_color;
+use crate::plugins::util::{parse_declarations, simple_style_text};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
 
@@ -38,7 +39,7 @@ fn minify_style_element(elem: &mut Element) {
         return;
     }
 
-    let Some(text) = collect_style_text(&elem.children) else {
+    let Some(text) = simple_style_text(&elem.children) else {
         return;
     };
 
@@ -74,19 +75,6 @@ fn style_attrs_supported(elem: &Element) -> bool {
             .is_some_and(|value| value == "text/css"),
         _ => false,
     }
-}
-
-fn collect_style_text(children: &[Node]) -> Option<String> {
-    let mut out = String::new();
-
-    for child in children {
-        match child {
-            Node::Text(text) | Node::Cdata(text) => out.push_str(text),
-            _ => return None,
-        }
-    }
-
-    Some(out)
 }
 
 fn strip_css_comments(css: &str) -> String {
@@ -191,63 +179,6 @@ fn parse_stylesheet(css: &str) -> Option<Vec<(String, Vec<(String, String)>)>> {
     Some(rules)
 }
 
-fn parse_declarations(body: &str) -> Option<Vec<(String, String)>> {
-    let mut declarations = Vec::new();
-    let mut start = 0usize;
-    let mut paren_depth = 0usize;
-    let mut quote: Option<char> = None;
-
-    for (idx, ch) in body.char_indices() {
-        if let Some(active_quote) = quote {
-            if ch == active_quote {
-                quote = None;
-            }
-            continue;
-        }
-
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '(' => paren_depth += 1,
-            ')' => {
-                if paren_depth == 0 {
-                    return None;
-                }
-                paren_depth -= 1;
-            }
-            ';' if paren_depth == 0 => {
-                parse_declaration(&body[start..idx], &mut declarations)?;
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-
-    if quote.is_some() || paren_depth != 0 {
-        return None;
-    }
-
-    parse_declaration(&body[start..], &mut declarations)?;
-    Some(declarations)
-}
-
-fn parse_declaration(raw: &str, declarations: &mut Vec<(String, String)>) -> Option<()> {
-    let declaration = raw.trim();
-    if declaration.is_empty() {
-        return Some(());
-    }
-
-    let (key, value) = declaration.split_once(':')?;
-    let key = key.trim();
-    let value = value.trim();
-
-    if key.is_empty() || value.is_empty() {
-        return None;
-    }
-
-    declarations.push((key.to_string(), value.to_string()));
-    Some(())
-}
-
 fn format_declarations(declarations: &[(String, String)]) -> String {
     declarations
         .iter()
@@ -267,7 +198,7 @@ fn minify_value(key: &str, value: &str) -> String {
 fn is_color_property(key: &str) -> bool {
     matches!(
         key,
-        "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color"
+        "color" | "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color"
     )
 }
 
@@ -318,8 +249,8 @@ mod tests {
 
     #[test]
     fn test_only_minify_color_properties() {
-        let input = "<svg><rect style=\"color: blue; cursor: blue\"/></svg>";
-        let expected = "<svg><rect style=\"color:blue;cursor:blue\"/></svg>";
+        let input = "<svg><rect style=\"color: blue; --brand: blue\"/></svg>";
+        let expected = "<svg><rect style=\"color:#00f;--brand:blue\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
         MinifyStyles.apply(&mut doc);

@@ -1,3 +1,4 @@
+use crate::plugins::util::InheritedProperties;
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 
@@ -11,27 +12,43 @@ impl Default for RemoveUnknownsAndDefaults {
 
 impl Plugin for RemoveUnknownsAndDefaults {
     fn apply(&self, doc: &mut Document) {
-        process_nodes(&mut doc.root);
+        let inherited = InheritedProperties::collect(&doc.root);
+        process_nodes(&mut doc.root, &inherited);
     }
 }
 
-fn process_nodes(nodes: &mut Vec<Node>) {
+fn process_nodes(nodes: &mut Vec<Node>, inherited: &InheritedProperties) {
     for node in nodes {
         if let Node::Element(elem) = node {
             let elem_name = elem.name.clone();
-            elem.attributes
-                .retain(|key, value| !should_remove_default(&elem_name, key, value));
-            process_nodes(&mut elem.children);
+            // A missing rx takes the value of ry and the other way round, so a zero can only be
+            // dropped if the other one is not set to something else.
+            let square_corners = ["rx", "ry"].iter().all(|attr| {
+                elem.attributes
+                    .get(*attr)
+                    .is_none_or(|value| is_zero(value))
+            });
+            elem.attributes.retain(|key, value| {
+                !should_remove_default(&elem_name, key, value, square_corners, inherited)
+            });
+            process_nodes(&mut elem.children, inherited);
         }
     }
 }
 
-fn should_remove_default(elem_name: &str, key: &str, value: &str) -> bool {
+fn should_remove_default(
+    elem_name: &str,
+    key: &str,
+    value: &str,
+    square_corners: bool,
+    inherited: &InheritedProperties,
+) -> bool {
     match key {
-        // These presentation defaults are inherited and safe to drop when equal.
-        "stroke-width" => is_one(value),
-        "stroke-opacity" | "fill-opacity" | "stop-opacity" => value == "1",
-        "letter-spacing" | "word-spacing" => value == "normal",
+        // These are inherited, so they can only go if no element passes another value on.
+        "stroke-width" => is_one(value) && !inherited.contains(key),
+        "stroke-opacity" | "fill-opacity" => value == "1" && !inherited.contains(key),
+        "letter-spacing" | "word-spacing" => value == "normal" && !inherited.contains(key),
+        "stop-opacity" => value == "1",
         "dx" | "dy" => is_zero(value) && elem_name == "feOffset",
 
         // Shape-position defaults are only removed for element types where omission
@@ -39,7 +56,7 @@ fn should_remove_default(elem_name: &str, key: &str, value: &str) -> bool {
         "x" | "y" => is_zero(value) && matches!(elem_name, "rect" | "image" | "use"),
         "cx" | "cy" => is_zero(value) && matches!(elem_name, "circle" | "ellipse"),
         "r" => is_zero(value) && elem_name == "circle",
-        "rx" | "ry" => is_zero(value) && matches!(elem_name, "rect" | "ellipse"),
+        "rx" | "ry" => is_zero(value) && elem_name == "rect" && square_corners,
 
         _ => false,
     }

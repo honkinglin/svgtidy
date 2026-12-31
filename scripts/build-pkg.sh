@@ -28,3 +28,5 @@ pkg.exports = {
 };
 fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
 '
+
+./scripts/pkg-source-hash.sh > pkg/source-hash

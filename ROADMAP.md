@@ -4,42 +4,24 @@ svgtidy aims to be the SVG optimizer you can trust to run on every build: **as s
 or smaller, much faster, and never changing how an SVG renders.** This roadmap lists what is
 planned, roughly in priority order. Items marked _good first issue_ are self-contained.
 
-Where we stand (0.1.6, measured with `npm/compare-svgo.mjs` on `test-cases/` plus extra edge
-cases): output is about 2% smaller than SVGO's default preset in total, and optimizing is about
-3.5× faster per file in WASM. That corpus is small, though; the first priority is to prove
-correctness on real-world files.
+Where we stand: every push renders about 850 SVGs before and after optimizing and compares the
+pixels. On complete icon sets (Tabler, Lucide, Material Symbols, Simple Icons, Twemoji, Devicon,
+OpenMoji; about 60,000 files) 5 files differ, each in about 0.03% of the pixels, from rounding
+to 3 decimals.
+
+Size is now the weaker side. Output compared with SVGO's default preset, on the samples in
+`tests/corpus/`: Tabler 2% smaller, Material Symbols 7% larger, Lucide 8% larger, Simple Icons
+16% larger. The causes still have to be analyzed; path data is the likely main one, see P1.
 
 ## P0: Correctness and trust
 
-The promise "without affecting rendering" has to be checked by machines, not by review.
+Done: render regression tests, a real-world corpus, fuzzing, idempotency checks, a maintained XML
+tokenizer, a check for a stale `pkg/`, and releases driven by `CHANGELOG.md`. What is left:
 
-- **Render regression tests in CI.** Render each corpus file before and after optimizing with
-  [`resvg`](https://github.com/linebender/resvg) (as a dev-dependency) and fail on pixel
-  differences above a small threshold. This is how the 0.1.6 bugs were found, by hand, with
-  headless Chrome; it should run on every PR.
-- **A real-world corpus.** Add permissively licensed icon sets and illustrations (for example
-  Tabler, Lucide, Material Symbols, Inkscape and Illustrator exports) to the render tests and to
-  the SVGO comparison.
-- **Fuzzing.** A `cargo-fuzz` target over parse → optimize → print that checks: no panics,
-  output is well-formed XML, and optimizing twice gives the same result as optimizing once.
-- **Idempotency and validity checks in the integration tests** for every file in
-  `test-cases/` (optimize(optimize(x)) == optimize(x), output parses).
-- **Replace `xmlparser`**, which is no longer maintained, with a maintained tokenizer (for
-  example `quick-xml`), keeping entity and namespace handling covered by tests.
-- **Reproducible releases.** `pkg/*.wasm` cannot match byte for byte between macOS and the Linux
-  CI runner (wasm-bindgen embeds its own build id; dependency paths are embedded too), so CI tests a fresh
-  build but does not notice when the committed `pkg/` is stale. Either
-  stop committing the `.wasm` files and build them only in CI, or compare everything in `pkg/`
-  except the binaries. Then add release automation (for example release-please) driven by
-  `CHANGELOG.md`.
-
-### Known issues not yet fixed
-
-- `removeEmptyContainers` can remove an empty `<g id="x">` that an `<a href="#x">` points to.
-- CSS moved from a CDATA `<style>` into a `style` attribute is not XML-escaped for `&`.
-- `convertColors` ignores colors inside `style` attributes, `rgb()` with percentages and
-  `hsl()`.
-- The Vite plugin does not optimize URL imports in dev (only in builds).
+- **Text in the render tests.** The corpus has no font, so `<text>` is only covered by unit tests.
+- **Exports from editors** (Inkscape, Illustrator, Figma, Sketch) in the corpus; so far it has icon
+  sets and resvg's test suite.
+- **Entities that contain elements** (`<!ENTITY r "<rect/>">`) are rejected; they could be expanded.
 
 ## P1: Smaller output
 

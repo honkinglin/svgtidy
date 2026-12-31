@@ -1,3 +1,4 @@
+use crate::plugins::util::parse_declarations;
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::HashMap;
@@ -66,7 +67,7 @@ fn extract_stop_color(elem: &crate::tree::Element) -> Option<String> {
     }
 
     if let Some(style) = elem.attributes.get("style") {
-        let declarations = parse_style(style)?;
+        let declarations = parse_declarations(style)?;
         if declarations
             .iter()
             .any(|(key, value)| key == "stop-opacity" && value.trim() != "1")
@@ -79,28 +80,6 @@ fn extract_stop_color(elem: &crate::tree::Element) -> Option<String> {
     }
 
     elem.attributes.get("stop-color").cloned()
-}
-
-fn parse_style(style: &str) -> Option<Vec<(String, String)>> {
-    let mut declarations = Vec::new();
-
-    for raw in style.split(';') {
-        let decl = raw.trim();
-        if decl.is_empty() {
-            continue;
-        }
-
-        let (key, value) = decl.split_once(':')?;
-        let key = key.trim();
-        let value = value.trim();
-        if key.is_empty() || value.is_empty() {
-            return None;
-        }
-
-        declarations.push((key.to_string(), value.to_string()));
-    }
-
-    Some(declarations)
 }
 
 fn replace_usages(nodes: &mut Vec<Node>, map: &HashMap<String, String>) {

@@ -24,6 +24,14 @@ fn accepts_transform(name: &str) -> bool {
     )
 }
 
+fn has_css_transform(elem: &Element) -> bool {
+    elem.attributes.contains_key("transform-origin")
+        || elem
+            .attributes
+            .get("style")
+            .is_some_and(|style| style.contains("transform"))
+}
+
 fn can_move_transform(group: &Element, animated: &HashSet<String>) -> bool {
     if group.children.is_empty() || !group.attributes.contains_key("transform") {
         return false;
@@ -36,6 +44,12 @@ fn can_move_transform(group: &Element, animated: &HashSet<String>) -> bool {
         .values()
         .any(|value| value.contains("url("))
     {
+        return false;
+    }
+
+    // transform-origin belongs to the transform next to it, and a transform in CSS replaces the
+    // attribute.
+    if has_css_transform(group) {
         return false;
     }
 
@@ -55,7 +69,10 @@ fn can_move_transform(group: &Element, animated: &HashSet<String>) -> bool {
     for child in &group.children {
         match child {
             Node::Element(child) => {
-                if !accepts_transform(&child.name) || child.attributes.contains_key("id") {
+                if !accepts_transform(&child.name)
+                    || child.attributes.contains_key("id")
+                    || has_css_transform(child)
+                {
                     return false;
                 }
                 elements += 1;
