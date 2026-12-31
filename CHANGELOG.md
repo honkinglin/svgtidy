@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.1
+
+### Added
+
+- Entities that contain elements (`<!ENTITY r "<rect/>">`) are expanded. They were an error before.
+
+### Fixed
+
+- Drawings far away from the origin, which a `transform` brings back, could move a bit, because its
+  factors were rounded too much. This is common in files from Inkscape.
+
 ## 0.4.0
 
 The Vite plugin and the webpack loader are released as 0.5.0 with this version.

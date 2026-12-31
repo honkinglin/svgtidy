@@ -11,6 +11,7 @@ Negative numbers mean that the output of svgtidy is smaller.
 
 | Version | Tabler | Lucide | Material Symbols | Simple Icons | Twemoji | Devicon | OpenMoji | Total |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.4.1 | -6.0% | +2.2% | +0.2% | -1.9% | -2.2% | -1.4% | -3.7% | -1.9% |
 | 0.4.0 | -6.0% | +2.2% | +0.2% | -1.9% | -2.2% | -1.4% | -3.7% | -1.9% |
 | 0.3.1 | -6.0% | +2.2% | +0.2% | -1.9% | -2.2% | -1.4% | -3.7% | -1.9% |
 | 0.3.0 | -6.0% | +2.2% | +0.2% | -1.9% | -2.2% | -1.4% | -3.7% | -1.9% |
@@ -25,6 +26,7 @@ since 0.3.0, as SVGO does with `multipass`.
 
 | Version | SVGO | SVGO with `multipass` |
 | :--- | ---: | ---: |
+| 0.4.1 | 1.32x | 2.64x |
 | 0.4.0 | 1.33x | 2.64x |
 | 0.3.1 | 1.4x | 2.78x |
 | 0.3.0 | 1.33x | 2.48x |

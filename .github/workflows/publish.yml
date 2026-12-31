@@ -33,13 +33,13 @@ jobs:
           VERSION="${{ steps.get-version.outputs.version }}"
           echo "Checking if svgtidy@$VERSION is already published..."
 
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://crates.io/api/v1/crates/svgtidy/$VERSION)
-
-          if [ "$HTTP_STATUS" -eq "200" ]; then
+          # The index, since the API answers 403 to curl. Without an answer the step fails.
+          curl -sSf --retry 3 https://index.crates.io/sv/gt/svgtidy > "$RUNNER_TEMP/versions"
+          if grep -qF "\"vers\":\"$VERSION\"" "$RUNNER_TEMP/versions"; then
             echo "Version $VERSION already exists on crates.io. Skipping publish."
             echo "published=false" >> $GITHUB_OUTPUT
           else
-            echo "Version $VERSION not found (Status $HTTP_STATUS). Proceeding to publish."
+            echo "Version $VERSION not found. Proceeding to publish."
             echo "published=true" >> $GITHUB_OUTPUT
           fi
 

@@ -5,7 +5,7 @@
     "Kyrie Lin"
   ],
   "description": "High-performance SVG optimizer written in Rust",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "license": "MIT",
   "repository": {
     "type": "git",

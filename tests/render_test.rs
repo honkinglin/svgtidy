@@ -9,7 +9,8 @@
 //!
 //! `SVGTIDY_ENABLE` can list plugins to turn on, separated by commas.
 //!
-//! `SVGTIDY_FONTS` can name a directory of fonts; without it, text is not rendered.
+//! Text is rendered with the fonts in `tests/fonts`; they only have the characters that the corpus
+//! needs. `SVGTIDY_FONTS` can name a directory with more.
 
 use rayon::prelude::*;
 use resvg::{tiny_skia, usvg};
@@ -54,6 +55,7 @@ fn optimizing_does_not_change_rendering() {
     assert!(!files.is_empty(), "no SVG files found in {dirs:?}");
 
     let mut fonts = usvg::fontdb::Database::new();
+    fonts.load_fonts_dir(root.join("tests/fonts"));
     if let Some(dir) = std::env::var_os("SVGTIDY_FONTS") {
         fonts.load_fonts_dir(dir);
     }
@@ -135,7 +137,9 @@ fn check(path: &Path, fonts: &usvg::FontdbResolver) -> Result<Outcome, String> {
         let after = usvg::Tree::from_str(&output, &options, &resolvers)
             .map_err(|error| format!("the output is not a valid SVG: {error}"))?;
         let (old, new) = (before.size(), after.size());
-        if old != new {
+        // They are rounded to 3 decimals, too.
+        let is_same = |a: f32, b: f32| (a - b).abs() <= 0.001;
+        if !is_same(old.width(), new.width()) || !is_same(old.height(), new.height()) {
             return Err(format!(
                 "the size changed from {}x{} to {}x{}",
                 old.width(),

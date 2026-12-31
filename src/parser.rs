@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 /// Guards against "billion laughs" style entity bombs.
 const MAX_ENTITY_LEN: usize = 1 << 20;
 const MAX_TOTAL_EXPANSION: usize = 16 << 20;
+/// How deep entities with elements can refer to each other. Guards against endless recursion.
+const MAX_ENTITY_DEPTH: usize = 16;
 
 /// Entities declared in the document's internal DTD subset.
 ///
@@ -21,6 +23,15 @@ struct Entities {
 }
 
 impl Entities {
+    /// For attributes, which can't contain elements.
+    fn expand_attribute<'a>(&mut self, input: &'a str) -> Result<Cow<'a, str>, String> {
+        let expanded = self.expand(input)?;
+        if matches!(&expanded, Cow::Owned(value) if value.contains('<')) {
+            return Err("An entity with elements can't be used in an attribute".to_string());
+        }
+        Ok(expanded)
+    }
+
     fn expand<'a>(&mut self, input: &'a str) -> Result<Cow<'a, str>, String> {
         if (self.values.is_empty() && self.external.is_empty()) || !input.contains('&') {
             return Ok(Cow::Borrowed(input));
@@ -38,10 +49,9 @@ impl Entities {
             };
             let name = &after[..end];
             if let Some(value) = self.values.get(name) {
-                if value.contains('<') {
-                    return Err(format!("Entity &{}; with markup is not supported", name));
-                }
-                self.expanded += value.len();
+                // Elements take far more memory than text.
+                let weight = if value.contains('<') { 16 } else { 1 };
+                self.expanded += value.len() * weight;
                 if self.expanded > MAX_TOTAL_EXPANSION {
                     return Err("Entity expansion is too large".to_string());
                 }
@@ -151,13 +161,46 @@ fn entity_declaration(declaration: &str) -> Option<EntityDeclaration<'_>> {
 
 pub fn parse(text: &str) -> Result<Document, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut entities = Entities::default();
+    let mut element_stack: Vec<Element> = Vec::new();
+    let (doc, has_root) = parse_nodes(text, &mut entities, &mut element_stack, 0)?;
+    if let Some(open) = element_stack.last() {
+        return Err(format!("Unclosed element <{}>", open.name));
+    }
+    if !has_root {
+        return Err("There is no root element".to_string());
+    }
+    Ok(doc)
+}
+
+/// Parses text whose entities had elements in them, and which are now in their place.
+fn parse_expanded(text: &str, entities: &mut Entities, depth: usize) -> Result<Vec<Node>, String> {
+    if depth > MAX_ENTITY_DEPTH {
+        return Err("The entities are nested too deeply".to_string());
+    }
+    // As if there were an element around it.
+    let mut element_stack = vec![Element::new(String::new())];
+    parse_nodes(text, entities, &mut element_stack, depth)
+        .map_err(|error| format!("{error} in an entity"))?;
+    match (element_stack.pop(), element_stack.is_empty()) {
+        (Some(parent), true) => Ok(parent.children),
+        _ => Err("Unclosed element in an entity".to_string()),
+    }
+}
+
+/// Adds nodes to the last element of the stack, or to the document if the stack is empty.
+/// `depth` counts the entities around the text. Also returns whether there was a root element.
+fn parse_nodes(
+    text: &str,
+    entities: &mut Entities,
+    element_stack: &mut Vec<Element>,
+    depth: usize,
+) -> Result<(Document, bool), String> {
     let mut reader = Reader::from_str(text);
     // A stray `&` is common in hand-written files, and is written back as it is.
     reader.config_mut().allow_dangling_amp = true;
 
     let mut doc = Document::new();
-    let mut element_stack: Vec<Element> = Vec::new();
-    let mut entities = Entities::default();
     let mut has_root = false;
     let mut end = 0;
 
@@ -183,8 +226,13 @@ pub fn parse(text: &str) -> Result<Document, String> {
         if !pending_text.is_empty() {
             let content = &text[pending_text.clone()];
             if let Some(current) = element_stack.last_mut() {
-                let content = entities.expand(content)?.into_owned();
-                current.children.push(Node::Text(content));
+                match entities.expand(content)? {
+                    Cow::Owned(content) if content.contains('<') => {
+                        let nodes = parse_expanded(&content, entities, depth + 1)?;
+                        current.children.extend(nodes);
+                    }
+                    content => current.children.push(Node::Text(content.into_owned())),
+                }
             } else if !content.trim().is_empty() {
                 let position = position(text, pending_text.start as u64);
                 return Err(format!("Text outside of the root element at {position}"));
@@ -199,22 +247,22 @@ pub fn parse(text: &str) -> Result<Document, String> {
                     return Err(format!("More than one root element at {position}"));
                 }
                 has_root = true;
-                let element = parse_tag(tag, &mut entities)
+                let element = parse_tag(tag, entities)
                     .map_err(|error| format!("{error} at {}", position(text, start as u64)))?;
                 element_stack.push(element);
                 if matches!(event, Event::Empty(_)) {
-                    close_element(&mut doc, &mut element_stack);
+                    close_element(&mut doc, element_stack);
                 }
             }
             // The reader checks that the names match.
-            Event::End(_) => close_element(&mut doc, &mut element_stack),
+            Event::End(_) => close_element(&mut doc, element_stack),
             Event::Comment(_) => {
                 let content = inner(raw, "<!--", "-->").to_string();
-                push_node(&mut doc, &mut element_stack, Node::Comment(content));
+                push_node(&mut doc, element_stack, Node::Comment(content));
             }
             Event::CData(_) => {
                 let content = inner(raw, "<![CDATA[", "]]>").to_string();
-                push_node(&mut doc, &mut element_stack, Node::Cdata(content));
+                push_node(&mut doc, element_stack, Node::Cdata(content));
             }
             Event::Decl(_) | Event::PI(_) => {
                 let content = inner(raw, "<?", "?>");
@@ -226,16 +274,19 @@ pub fn parse(text: &str) -> Result<Document, String> {
                     .map(str::to_string);
                 push_node(
                     &mut doc,
-                    &mut element_stack,
+                    element_stack,
                     Node::ProcessingInstruction(target.to_string(), content),
                 );
             }
             Event::DocType(_) => {
+                if depth > 0 {
+                    return Err("Unexpected DOCTYPE".to_string());
+                }
                 for declaration in entity_declarations(raw) {
                     entities.declare(declaration)?;
                 }
                 if let Some(content) = doctype_content(raw) {
-                    push_node(&mut doc, &mut element_stack, Node::Doctype(content));
+                    push_node(&mut doc, element_stack, Node::Doctype(content));
                 }
             }
             Event::Eof => break,
@@ -243,14 +294,7 @@ pub fn parse(text: &str) -> Result<Document, String> {
         }
     }
 
-    if let Some(open) = element_stack.last() {
-        return Err(format!("Unclosed element <{}>", open.name));
-    }
-    if !has_root {
-        return Err("There is no root element".to_string());
-    }
-
-    Ok(doc)
+    Ok((doc, has_root))
 }
 
 fn parse_tag(tag: &BytesStart, entities: &mut Entities) -> Result<Element, String> {
@@ -262,7 +306,7 @@ fn parse_tag(tag: &BytesStart, entities: &mut Entities) -> Result<Element, Strin
         if value.contains('<') {
             return Err(format!("Unescaped < in the attribute {name}"));
         }
-        let value = entities.expand(value)?.into_owned();
+        let value = entities.expand_attribute(value)?.into_owned();
         element.attributes.insert(name, value);
     }
     Ok(element)
@@ -362,10 +406,44 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_rejects_entities_with_markup() {
-        // The elements in the entity would end up as text in the tree.
-        let input = r#"<!DOCTYPE svg [<!ENTITY r "<rect id='a'/>">]><svg>&r;</svg>"#;
-        assert!(parse(input).is_err());
+    fn test_parse_expands_entities_with_elements() {
+        let input = r##"<!DOCTYPE svg [
+            <!ENTITY late "<g id='&id;'>&inner;</g>">
+            <!ENTITY id "a">
+            <!ENTITY inner "x <b/> &amp; y">
+        ]><svg>1 &late; 2 &inner;<c/></svg>"##;
+        let printed = printer::print(&parse(input).unwrap());
+        let expected = r#"<svg>1 <g id="a">x <b/> &amp; y</g> 2 x <b/> &amp; y<c/></svg>"#;
+        assert!(printed.ends_with(expected), "{printed}");
+    }
+
+    #[test]
+    fn test_parse_rejects_wrong_entities_with_elements() {
+        for (value, content) in [
+            // Not closed, or closing something outside.
+            ("<g>", "&e;"),
+            ("</a><a>", "<a>&e;</a>"),
+            // Elements in an attribute.
+            ("<g/>", "<a b='&e;'/>"),
+            ("<!DOCTYPE a><g/>", "&e;"),
+            // Endless.
+            ("<g>&e;&e;</g>", "&e;"),
+        ] {
+            let input = format!("<!DOCTYPE svg [<!ENTITY e \"{value}\">]><svg>{content}</svg>");
+            assert!(parse(&input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn test_parse_rejects_bombs_of_elements() {
+        let mut input = String::from("<!DOCTYPE svg [ <!ENTITY a0 \"<g/>\">");
+        // Declared in reverse, so that they are only expanded where they are used.
+        for i in (1..10).rev() {
+            let refs = format!("&a{};", i - 1).repeat(30);
+            input.push_str(&format!(" <!ENTITY a{i} \"<g>{refs}</g>\">"));
+        }
+        input.push_str(" ]><svg>&a9;</svg>");
+        assert!(parse(&input).is_err());
     }
 
     #[test]

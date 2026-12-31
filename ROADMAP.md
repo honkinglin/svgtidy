@@ -4,7 +4,7 @@ svgtidy aims to be the SVG optimizer you can trust to run on every build: **as s
 or smaller, faster, and never changing how an SVG renders.** This roadmap lists what is
 planned, roughly in priority order. Items marked _good first issue_ are self-contained.
 
-Where we stand: every push renders about 850 SVGs before and after optimizing and compares the
+Where we stand: every push renders about 1,400 SVGs before and after optimizing and compares the
 pixels. On complete icon sets (Tabler, Lucide, Material Symbols, Simple Icons, Twemoji, Devicon,
 OpenMoji; about 60,000 files) 5 files differ, each in about 0.03% of the pixels, from rounding
 to 3 decimals.
@@ -16,13 +16,9 @@ if the page sets a translucent color, so svgtidy does not.
 
 ## P0: Correctness and trust
 
-Done: render regression tests, a real-world corpus, fuzzing, idempotency checks, a maintained XML
-tokenizer, a check for a stale `pkg/`, and releases driven by `CHANGELOG.md`. What is left:
-
-- **Text in the render tests.** The corpus has no font, so `<text>` is only covered by unit tests.
-- **Exports from editors** (Inkscape, Illustrator, Figma, Sketch) in the corpus; so far it has icon
-  sets and resvg's test suite.
-- **Entities that contain elements** (`<!ENTITY r "<rect/>">`) are rejected; they could be expanded.
+Done: render regression tests with text, a real-world corpus with exports from Inkscape, Illustrator,
+Figma and Sketch, fuzzing, idempotency checks, a maintained XML tokenizer, entities with elements, a
+check for a stale `pkg/`, and releases driven by `CHANGELOG.md`.
 
 ## P1: Smaller output
 
@@ -64,7 +60,7 @@ can run on every build without anyone looking at the result. It is ready when:
 - [x] Every plugin is documented, with an example that is tested.
 - [x] CI renders complete icon sets, and only known differences are allowed.
 - [ ] That list, [`tests/known-differences.txt`](tests/known-differences.txt), is empty.
-- [ ] The render tests cover text and exports from editors (P0).
+- [x] The render tests cover text and exports from editors.
 - [ ] Every stylesheet is either understood or left alone, `@media` and combinators included, with render
       tests for both (P1).
 - [ ] The names of plugins and options did not have to change for two minor versions in a row.

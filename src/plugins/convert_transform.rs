@@ -21,8 +21,16 @@ impl ConvertTransform {
     /// Decimals for one column of the scale and skew parts of a matrix. They are multiplied with
     /// coordinates, so an error in them grows with the size of the drawing: small factors get as
     /// many significant digits as large ones, and never become 0.
-    fn linear_precision(&self, x: f64, y: f64) -> usize {
-        let decimals = self.float_precision + 2;
+    ///
+    /// `coordinate` is a coordinate that they are likely to be multiplied with.
+    fn linear_precision(&self, x: f64, y: f64, coordinate: f64) -> usize {
+        // The error should not be much larger than that of the offsets.
+        let magnitude = if coordinate.is_finite() && coordinate >= 1.0 {
+            coordinate.log10() as usize
+        } else {
+            0
+        };
+        let decimals = self.float_precision + magnitude.clamp(2, 6);
         let largest = x.abs().max(y.abs());
         if largest == 0.0 || !largest.is_finite() {
             return decimals;
@@ -91,6 +99,16 @@ impl Matrix {
             e: 0.0,
             f: 0.0,
         }
+    }
+
+    /// The point that ends up at the origin. Large offsets usually bring a drawing back that is
+    /// far away from the origin, so this tells how large the coordinates in it are.
+    fn point_at_origin(&self) -> (f64, f64) {
+        let det = self.a * self.d - self.b * self.c;
+        (
+            (self.c * self.f - self.d * self.e) / det,
+            (self.b * self.e - self.a * self.f) / det,
+        )
     }
 
     fn multiply(&self, other: &Matrix) -> Matrix {
@@ -192,8 +210,9 @@ fn optimize_transform_combined(transform_str: &str, opts: &ConvertTransform) -> 
     // 3. Decompose / Stringify
     // Classify what will be written: rounding can turn the matrix into a simpler one.
     let exact = combined;
-    let p1 = opts.linear_precision(exact.a, exact.b);
-    let p2 = opts.linear_precision(exact.c, exact.d);
+    let (x, y) = exact.point_at_origin();
+    let p1 = opts.linear_precision(exact.a, exact.b, x.abs());
+    let p2 = opts.linear_precision(exact.c, exact.d, y.abs());
     let offset = |n| round_to(n, opts.float_precision);
     let combined = Matrix {
         a: round_to(exact.a, p1),
@@ -434,6 +453,21 @@ fn parse_transform(s: &str) -> Option<Vec<Matrix>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_large_coordinates_keep_more_decimals() {
+        let opts = ConvertTransform::default();
+        let output = |transform| optimize_transform(transform, &opts);
+        // Layers of Inkscape files: the drawing is around (1625, 2450).
+        assert_eq!(
+            output("matrix(0.26458333,0,0,0.26458333,-429.99512,-648.19612)"),
+            "matrix(.264583 0 0 .264583 -429.995 -648.196)"
+        );
+        assert_eq!(
+            output("matrix(0.26458333,0,0,0.26458333,-4.29512,-6.19612)"),
+            "matrix(.26458 0 0 .26458 -4.295 -6.196)"
+        );
+    }
 
     #[test]
     fn test_translate_merge() {
