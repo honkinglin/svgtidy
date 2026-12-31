@@ -1,0 +1,20 @@
+{
+  "name": "svgtidy-benchmarks",
+  "private": true,
+  "description": "Exact versions, so that only changes of svgtidy change the results",
+  "type": "module",
+  "scripts": {
+    "compare": "node run.mjs",
+    "record": "node run.mjs --record"
+  },
+  "dependencies": {
+    "@material-symbols/svg-400": "0.51.0",
+    "@tabler/icons": "3.65.0",
+    "@twemoji/svg": "15.0.0",
+    "devicon": "2.18.0",
+    "lucide-static": "1.98.0",
+    "openmoji": "17.0.0",
+    "simple-icons": "16.42.0",
+    "svgo": "4.0.1"
+  }
+}

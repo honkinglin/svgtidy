@@ -1,0 +1,40 @@
+name: Something else does not work
+description: An error, a crash, or a problem with the command line, JavaScript or a bundler
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens, and what did you expect?
+      description: With the whole error message.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: The command, code or configuration, and the SVG if it matters.
+    validations:
+      required: true
+  - type: dropdown
+    id: usage
+    attributes:
+      label: How do you use svgtidy?
+      options:
+        - Command line
+        - JavaScript (`svgtidy`)
+        - vite-plugin-svgtidy
+        - svgtidy-loader (webpack, Rspack, Next.js)
+        - svgtidy/rollup or svgtidy/esbuild
+        - Rust crate
+        - Playground
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: Of svgtidy, and of Node.js and the bundler if you use them.
+      placeholder: svgtidy 0.4.0, Node.js 24, Vite 8
+    validations:
+      required: true

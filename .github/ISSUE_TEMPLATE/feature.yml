@@ -1,0 +1,18 @@
+name: Idea
+description: A new plugin, option or integration, or an SVG that could be smaller
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: The [roadmap](https://github.com/honkinglin/svgtidy/blob/main/ROADMAP.md) lists what is planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would it be good for?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: What should svgtidy do?
+      description: For smaller output, show an SVG before and after. It has to look the same.

@@ -1,0 +1,9 @@
+# Files in complete icon sets that look slightly different after optimizing: up to 0.05% of the pixels,
+# from rounding coordinates to 3 decimals. The render test allows more for them than for others.
+# Don't add files without a good reason. 1.0 needs this list to be empty, see ROADMAP.md.
+
+openmoji/black/svg/1FAB0.svg
+openmoji/color/svg/1FAB0.svg
+openmoji/src/animals-nature/animal-bug/1FAB0.svg
+simple-icons/icons/googlecolab.svg
+simple-icons/icons/spring.svg

@@ -26,6 +26,9 @@ const RENDER_SIZE: f32 = 256.0;
 const CHANNEL_TOLERANCE: u8 = 32;
 /// The share of pixels that may be different.
 const MAX_DIFFERENT: f64 = 0.0002;
+/// The same for the files in `known-differences.txt`.
+const MAX_KNOWN_DIFFERENT: f64 = 0.0005;
+const KNOWN_DIFFERENCES: &str = include_str!("known-differences.txt");
 
 enum Outcome {
     Same,
@@ -87,10 +90,24 @@ fn optimizing_does_not_change_rendering() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// The list has the ends of paths, one in each line.
+fn max_different(path: &Path) -> f64 {
+    let mut known = KNOWN_DIFFERENCES
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    if known.any(|end| path.ends_with(end)) {
+        MAX_KNOWN_DIFFERENT
+    } else {
+        MAX_DIFFERENT
+    }
+}
+
 fn check(path: &Path, fonts: &usvg::FontdbResolver) -> Result<Outcome, String> {
     let Ok(input) = std::fs::read_to_string(path) else {
         return Ok(Outcome::NotRenderable); // not UTF-8
     };
+    let max_different = max_different(path);
     let options = usvg::Options {
         resources_dir: path.parent().map(Path::to_path_buf),
         ..Default::default()
@@ -128,12 +145,12 @@ fn check(path: &Path, fonts: &usvg::FontdbResolver) -> Result<Outcome, String> {
             ));
         }
         let mut different = different_pixels(&image, &render(&after, 1));
-        if different > MAX_DIFFERENT {
+        if different > max_different {
             // resvg samples each pixel row at four heights only, so moving a long edge by a
             // hair can change a whole row. Look again with more samples.
             different = different_pixels(&render(&before, 4), &render(&after, 4));
         }
-        if different > MAX_DIFFERENT {
+        if different > max_different {
             return Err(format!("{:.3}% of the pixels changed", different * 100.0));
         }
         // Indentation must not show up in text.

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Playground
+    url: https://svgtidy.vercel.app/#playground
+    about: Try an SVG with different options and share the result as a link.
+  - name: Plugins
+    url: https://github.com/honkinglin/svgtidy/blob/main/docs/plugins.md
+    about: What each plugin does, and how to turn it off.

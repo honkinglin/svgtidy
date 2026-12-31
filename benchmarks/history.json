@@ -1,0 +1,97 @@
+[
+  {
+    "version": "0.4.0",
+    "svgo": "4.0.1",
+    "cpu": "Apple M3 Pro",
+    "size": {
+      "Tabler": -6,
+      "Lucide": 2.21,
+      "Material Symbols": 0.18,
+      "Simple Icons": -1.88,
+      "Twemoji": -2.22,
+      "Devicon": -1.35,
+      "OpenMoji": -3.72,
+      "Total": -1.95
+    },
+    "speed": {
+      "svgo": 1.33,
+      "multipass": 2.64
+    }
+  },
+  {
+    "version": "0.3.1",
+    "svgo": "4.0.1",
+    "cpu": "Apple M3 Pro",
+    "size": {
+      "Tabler": -6,
+      "Lucide": 2.21,
+      "Material Symbols": 0.18,
+      "Simple Icons": -1.88,
+      "Twemoji": -2.22,
+      "Devicon": -1.35,
+      "OpenMoji": -3.72,
+      "Total": -1.95
+    },
+    "speed": {
+      "svgo": 1.4,
+      "multipass": 2.78
+    }
+  },
+  {
+    "version": "0.3.0",
+    "svgo": "4.0.1",
+    "cpu": "Apple M3 Pro",
+    "size": {
+      "Tabler": -6,
+      "Lucide": 2.21,
+      "Material Symbols": 0.18,
+      "Simple Icons": -1.88,
+      "Twemoji": -2.22,
+      "Devicon": -1.35,
+      "OpenMoji": -3.72,
+      "Total": -1.95
+    },
+    "speed": {
+      "svgo": 1.33,
+      "multipass": 2.48
+    }
+  },
+  {
+    "version": "0.2.1",
+    "svgo": "4.0.1",
+    "cpu": "Apple M3 Pro",
+    "size": {
+      "Tabler": -0.93,
+      "Lucide": 6.71,
+      "Material Symbols": 7.1,
+      "Simple Icons": 6.68,
+      "Twemoji": 3.13,
+      "Devicon": 7.29,
+      "OpenMoji": 18.99,
+      "Total": 8.01
+    },
+    "speed": {
+      "svgo": 2.93,
+      "multipass": 5.33
+    }
+  },
+  {
+    "version": "0.2.0",
+    "svgo": "4.0.1",
+    "cpu": "Apple M3 Pro",
+    "size": {
+      "Tabler": -0.93,
+      "Lucide": 6.71,
+      "Material Symbols": 7.1,
+      "Simple Icons": 6.68,
+      "Twemoji": 3.13,
+      "Devicon": 7.29,
+      "OpenMoji": 18.99,
+      "Total": 8.01
+    },
+    "speed": {
+      "svgo": 4.86,
+      "multipass": 12.25
+    }
+  }
+]

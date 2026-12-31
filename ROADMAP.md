@@ -51,7 +51,21 @@ of every plugin and a migration guide. What is left:
 
 ## P3: Project health
 
-- `CONTRIBUTING.md`, issue and PR templates, a code of conduct.
-- A benchmark job that tracks speed and size against SVGO over time.
-- A definition of 1.0: stable plugin names and config format, the render tests passing on the
-  real-world corpus, and a versioning policy.
+Done: a guide for contributors, templates, a code of conduct, benchmarks against SVGO
+[for every release](docs/benchmarks.md), a render test of complete icon sets in CI, and a
+[versioning policy](docs/versioning.md).
+
+## 1.0
+
+1.0 is a promise: the names and options in the [versioning policy](docs/versioning.md) stay, and svgtidy
+can run on every build without anyone looking at the result. It is ready when:
+
+- [x] The versioning policy is written down.
+- [x] Every plugin is documented, with an example that is tested.
+- [x] CI renders complete icon sets, and only known differences are allowed.
+- [ ] That list, [`tests/known-differences.txt`](tests/known-differences.txt), is empty.
+- [ ] The render tests cover text and exports from editors (P0).
+- [ ] Every stylesheet is either understood or left alone, `@media` and combinators included, with render
+      tests for both (P1).
+- [ ] The names of plugins and options did not have to change for two minor versions in a row.
+- [ ] There was no report of a rendering bug in the default preset for two months.

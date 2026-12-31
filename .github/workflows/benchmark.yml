@@ -1,0 +1,73 @@
+name: Benchmark
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "benchmarks/**"
+      - "Cargo.lock"
+      - ".github/workflows/benchmark.yml"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "benchmarks/**"
+      - "Cargo.lock"
+      - ".github/workflows/benchmark.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Results are in the summary of the run. Both versions run on the same machine, since the
+  # machines are not equally fast.
+  compare:
+    name: Size and speed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Build
+        run: cargo build --release --bin svgtidy
+      - name: Build the last release
+        run: |
+          # Not the tag of this commit, if it is a release itself.
+          tag=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)
+          echo "Comparing with $tag"
+          git worktree add "$RUNNER_TEMP/base" "$tag"
+          cargo build --release --bin svgtidy --manifest-path "$RUNNER_TEMP/base/Cargo.toml"
+      - name: Install SVGO and icon sets
+        run: npm --prefix benchmarks ci --ignore-scripts
+      - name: Compare
+        run: |
+          node benchmarks/run.mjs \
+            --base "$RUNNER_TEMP/base/target/release/svgtidy" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+  render:
+    name: Render complete icon sets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install icon sets
+        run: npm --prefix benchmarks ci --ignore-scripts
+      - name: Render
+        env:
+          SVGTIDY_CORPUS: benchmarks/node_modules
+        run: cargo test --release --test render_test -- --nocapture

@@ -319,76 +319,14 @@ Measured on an Apple M3 Pro, with SVGO 4.
   of Tabler, Lucide, Twemoji, Devicon, Simple Icons and OpenMoji. SVGO with a single pass, its default,
   takes about as long as svgtidy, which runs several.
 
+[docs/benchmarks.md](https://github.com/honkinglin/svgtidy/blob/main/docs/benchmarks.md) has the numbers of every release.
+
 Size, compared with SVGO's default preset on about 300 files of each set: Tabler 6% smaller, OpenMoji
 3%, Twemoji 2%, Simple Icons 2%, Devicon 1%, Material Symbols the same, Lucide 2% larger.
 
-## 🛠 Development
-
-### Build WASM locally
-
-The JS test scripts use the package in `pkg/`. After changing Rust code, rebuild it with:
-
-```bash
-./scripts/build-pkg.sh
-```
-
-### Running Tests
-
-- **Rust**: `cargo test`. This includes a render test: every SVG in `test-cases/` and [`tests/corpus/`](tests/corpus/README.md) is rendered with [resvg](https://github.com/linebender/resvg) before and after optimizing, and the pixels are compared. Run it on your own files with `SVGTIDY_CORPUS=path/to/svgs cargo test --release --test render_test`.
-- **JS/WASM**: `npm --prefix npm test`, and `npm --prefix npm run test:integrations` for the bundlers (after `npm install` in `npm/`)
-- **Plugin docs**: a test compares the examples in `docs/plugins.md` with the real output; `UPDATE_DOCS=1 cargo test --test docs_test` updates them.
-- **Fuzzing** (needs nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)):
-
-  ```bash
-  mkdir -p fuzz/corpus/optimize
-  cargo +nightly fuzz run optimize fuzz/corpus/optimize tests/corpus/resvg test-cases -- -dict=fuzz/svg.dict -max_len=3000
-  ```
-
-  On macOS, put `RUSTFLAGS="-Clink-arg=-Wl,-undefined,dynamic_lookup"` in front and add `-s none` after `run`.
-
-### Refreshing pkg
-
-Regenerate the checked-in npm package with:
-
-```bash
-./scripts/build-pkg.sh
-```
-
-The script builds the bundler target into `pkg/` and a Node.js target into `pkg/node/`, adds an `exports` map that picks the Node build under Node, and removes the `.gitignore` files `wasm-pack` creates so `pkg/` stays tracked in git. CI fails if `pkg/` was not rebuilt after a change to the sources (it compares `pkg/source-hash`), and runs the JS tests against a fresh build.
-
-### Comparing Against SVGO
-
-Install `svgo` in the npm workspace:
-
-```bash
-npm --prefix npm install --save-dev svgo
-```
-
-Then compare `svgtidy` against SVGO on the default `test-cases/` corpus:
-
-```bash
-npm --prefix npm run compare:svgo
-```
-
-You can also point it at a specific file or directory and control the number of timing iterations:
-
-```bash
-npm --prefix npm run compare:svgo -- ../test-cases --iterations 50
-```
-
-### Releasing
-
-1. In `CHANGELOG.md`, rename the `Unreleased` section to the new version.
-2. Set that version in `Cargo.toml`, run `./scripts/build-pkg.sh` and commit everything.
-3. Push to `main`. CI publishes to crates.io and npm, tags the commit and creates a GitHub release with the changelog section as its notes.
-
 ## 🤝 Contributing
 
-Contributions are welcome! See [ROADMAP.md](ROADMAP.md) for what is planned (many missing plugins are good first issues) and [CHANGELOG.md](CHANGELOG.md) for what changed.
-
-1.  Fork the repository.
-2.  Create a feature branch.
-3.  Submit a Pull Request.
+Contributions are welcome! [CONTRIBUTING.md](https://github.com/honkinglin/svgtidy/blob/main/CONTRIBUTING.md) explains how to build and test svgtidy, and [ROADMAP.md](https://github.com/honkinglin/svgtidy/blob/main/ROADMAP.md) what is planned. [CHANGELOG.md](https://github.com/honkinglin/svgtidy/blob/main/CHANGELOG.md) lists what changed, and [docs/versioning.md](https://github.com/honkinglin/svgtidy/blob/main/docs/versioning.md) what may change.
 
 ## 📄 License
 

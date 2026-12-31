@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["svg", "optimizer", "wasm", "webassembly"]
 categories = ["multimedia::images", "wasm"]
 # Not needed to build the crate.
-exclude = ["/.github", "/fuzz", "/npm", "/pkg", "/tests/corpus", "/www"]
+exclude = ["/.github", "/benchmarks", "/fuzz", "/npm", "/pkg", "/tests/corpus", "/www"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
