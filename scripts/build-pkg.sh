@@ -10,6 +10,10 @@ wasm-pack build --target nodejs --out-dir pkg/node --no-pack
 
 # wasm-pack writes .gitignore files that would hide pkg/ from git; pkg is committed.
 rm -f pkg/.gitignore pkg/node/.gitignore
+
+# Bundler plugins, as svgtidy/rollup and svgtidy/esbuild.
+cp npm/integrations/*.js npm/integrations/*.d.ts pkg/
+
 # The package root is "type": "module"; the Node build is CommonJS.
 printf '{\n  "type": "commonjs"\n}\n' > pkg/node/package.json
 
@@ -17,13 +21,23 @@ node -e '
 const fs = require("fs");
 const file = "pkg/package.json";
 const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
-pkg.files = [...new Set([...(pkg.files || []), "node/"])];
+const integrations = ["rollup", "esbuild"];
+pkg.files = [...new Set([
+  ...(pkg.files || []),
+  "node/",
+  "data-url.js",
+  ...integrations.flatMap((name) => [`${name}.js`, `${name}.d.ts`]),
+])];
 pkg.exports = {
   ".": {
     types: "./svgtidy.d.ts",
     node: "./node/svgtidy.js",
     default: "./svgtidy.js"
   },
+  ...Object.fromEntries(integrations.map((name) => [
+    `./${name}`,
+    { types: `./${name}.d.ts`, default: `./${name}.js` },
+  ])),
   "./package.json": "./package.json"
 };
 fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");

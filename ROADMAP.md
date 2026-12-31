@@ -1,7 +1,7 @@
 # svgtidy Roadmap
 
 svgtidy aims to be the SVG optimizer you can trust to run on every build: **as small as SVGO
-or smaller, much faster, and never changing how an SVG renders.** This roadmap lists what is
+or smaller, faster, and never changing how an SVG renders.** This roadmap lists what is
 planned, roughly in priority order. Items marked _good first issue_ are self-contained.
 
 Where we stand: every push renders about 850 SVGs before and after optimizing and compares the
@@ -40,18 +40,14 @@ attributes of groups moved to an only child, multipass, and the missing SVGO plu
 
 ## P2: Developer experience
 
-- **Configuration**: a config file (`svgtidy.config.json`), per-plugin parameters (e.g.
-  `cleanupIds: { preserve: [...] }`), and presets (`safe`, `default`, `aggressive`). Accept
-  SVGO-style configs to make migrating easy.
-- **CLI**: stdin/stdout (`-`), globs, `--check` (exit non-zero if files would change, for CI),
-  `--dry-run`, a size report per file and in total, `--quiet`, and an explicit `--in-place`.
-- **JS API**: return stats (input/output size, plugins applied) alongside the output; an option
-  to throw on invalid input instead of returning it unchanged.
-- **More integrations**: Rollup, esbuild, Rspack, Next.js; optimize in Vite dev mode too.
-- **Playground**: plugin toggles and precision, a side-by-side render, a text diff and
-  shareable links.
-- **Docs**: one page per plugin with before/after examples, a migration guide from SVGO, and
-  examples on docs.rs.
+Done: a config file, presets, parameters and SVGO configurations; stdin, globs, `--check`,
+`--dry-run`, `--in-place` and a size report in the CLI; statistics in the JS API; Rollup, esbuild,
+Rspack and Next.js, and Vite in dev; a playground with plugin switches, a diff and links; documentation
+of every plugin and a migration guide. What is left:
+
+- **Install without Rust**: prebuilt binaries in the GitHub releases, and an `npx svgtidy` command.
+- **A JSON schema** for `svgtidy.config.json`, for completion in editors.
+- **The config file in JavaScript**: the bundler plugins only take options, not the file.
 
 ## P3: Project health
 

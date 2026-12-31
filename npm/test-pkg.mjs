@@ -23,7 +23,7 @@ try {
     fs.mkdirSync(path.join(tmp, 'node_modules'));
     fs.symlinkSync(pkgDir, path.join(tmp, 'node_modules', 'svgtidy'), 'junction');
     const entry = path.join(tmp, 'entry.mjs');
-    fs.writeFileSync(entry, "export { optimize } from 'svgtidy';\n");
+    fs.writeFileSync(entry, "export { optimize, optimizeWithStats, plugins } from 'svgtidy';\n");
 
     const { optimize } = await import(pathToFileURL(entry).href);
     const required = createRequire(entry)('svgtidy');
@@ -61,6 +61,25 @@ try {
     const text = '<text>ab<tspan>cd</tspan>ef</text>';
     assert.ok(optimize(`<svg>${text}</svg>`, { pretty: true }).includes(text));
     assert.throws(() => optimize(svg, { pretty: 'yes' }), /pretty must be a boolean/);
+
+    // Statistics.
+    const { optimizeWithStats, plugins } = await import(pathToFileURL(entry).href);
+    const stats = optimizeWithStats(svg);
+    assert.equal(stats.data, output);
+    assert.equal(stats.inputSize, Buffer.byteLength(svg));
+    assert.equal(stats.outputSize, Buffer.byteLength(output));
+    assert.deepEqual(stats.plugins.filter((name) => /Title|Shape/.test(name)), ['removeTitle', 'convertShapeToPath']);
+    assert.match(optimizeWithStats('<svg>é').error, /Unclosed element/);
+    assert.equal(optimizeWithStats('<svg>é').outputSize, 7);
+    assert.throws(() => optimizeWithStats('<svg>', { strict: true }), /invalid SVG/);
+    assert.ok(plugins().some(({ name, enabledByDefault }) => name === 'removeXMLNS' && !enabledByDefault));
+    assert.deepEqual(plugins().find(({ name }) => name === 'removeTitle').presets, ['default', 'aggressive']);
+    assert.deepEqual(plugins().find(({ name }) => name === 'reusePaths').presets, ['aggressive']);
+
+    // SVGO's configuration.
+    assert.equal(optimize(svg, { plugins: ['removeTitle'] }), svg.replace('<title>t</title>', ''));
+    assert.throws(() => optimize(svg, { plugins: [{ name: 'mine', fn() {} }] }), /unknown plugin\(s\): mine/);
+    assert.throws(() => optimize(svg, () => {}), /options must be an object/);
 
     const invalid = '<svg><g></svg>';
     assert.equal(optimize(invalid), invalid);

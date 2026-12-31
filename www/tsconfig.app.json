@@ -6,6 +6,7 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "types": ["vite/client"],
+    "paths": { "svgtidy": ["../pkg/svgtidy.d.ts"] },
     "skipLibCheck": true,
 
     /* Bundler mode */

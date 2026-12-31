@@ -6,6 +6,7 @@
     "test:wasm": "node test-wasm.mjs",
     "test:suite": "node test-suite.mjs",
     "test:pkg": "node test-pkg.mjs",
+    "test:integrations": "node test-integrations.mjs",
     "compare:svgo": "node compare-svgo.mjs"
   },
   "workspaces": [
@@ -14,6 +15,9 @@
     "examples/*"
   ],
   "devDependencies": {
-    "svgo": "^4.0.1"
+    "esbuild": "^0.25.0",
+    "rollup": "^4.0.0",
+    "svgo": "^4.0.1",
+    "vite": "^5.0.0"
   }
 }

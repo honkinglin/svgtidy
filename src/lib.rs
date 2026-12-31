@@ -1,3 +1,53 @@
+//! An SVG optimizer: it makes SVG files smaller without changing how they look.
+//!
+//! ```
+//! let svg = r##"<svg xmlns="http://www.w3.org/2000/svg">
+//!   <!-- a square -->
+//!   <rect x="10" y="10" width="20" height="20" fill="#ff0000"/>
+//! </svg>"##;
+//!
+//! assert_eq!(
+//!     svgtidy::optimize(svg),
+//!     r##"<svg xmlns="http://www.w3.org/2000/svg"><path d="M10 10h20v20H10z" fill="#f00"/></svg>"##
+//! );
+//! ```
+//!
+//! With options, and an error if the input is not valid:
+//!
+//! ```
+//! use svgtidy::{optimize_with_options, pipeline::OptimizeOptions};
+//!
+//! let options = OptimizeOptions {
+//!     precision: 1,
+//!     disable: ["removeTitle".to_string()].into(),
+//!     ..Default::default()
+//! };
+//! let svg = r#"<svg><title>Dot</title><circle r="1.234"/></svg>"#;
+//! let output = optimize_with_options(svg, &options)?;
+//! assert_eq!(output, r#"<svg><title>Dot</title><circle r="1.2"/></svg>"#);
+//!
+//! assert!(optimize_with_options("<svg><g></svg>", &options).is_err());
+//! # Ok::<(), String>(())
+//! ```
+//!
+//! Options can also be read from the JSON of a `svgtidy.config.json`:
+//!
+//! ```
+//! use svgtidy::{config::Config, optimize_with_options};
+//!
+//! let config = Config::from_json(r#"{ "preset": "safe", "prefixIds": "home-" }"#)?;
+//! let svg = r#"<svg><g id="logo"><rect width="9" height="9"/></g></svg>"#;
+//! assert_eq!(
+//!     optimize_with_options(svg, &config.optimize)?,
+//!     r#"<svg><g id="home-logo"><rect height="9" width="9"/></g></svg>"#
+//! );
+//! # Ok::<(), String>(())
+//! ```
+//!
+//! The plugins and what they do are described in
+//! [docs/plugins.md](https://github.com/honkinglin/svgtidy/blob/main/docs/plugins.md).
+
+pub mod config;
 pub mod parser;
 mod path;
 mod path_simplify;
@@ -7,11 +57,12 @@ pub mod printer;
 pub mod tree;
 pub mod visitor;
 
-use crate::pipeline::{apply_default_pipeline, unknown_plugin_names, OptimizeOptions};
-use crate::plugins::PluginParams;
+use crate::config::Config;
+use crate::pipeline::{
+    apply_and_report, apply_default_pipeline, plugin_descriptors, OptimizeOptions,
+};
 use crate::tree::Document;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
 
 /// Optimizes an SVG string with the default options.
 ///
@@ -37,12 +88,21 @@ pub fn optimize_to_document(svg: &str, options: &OptimizeOptions) -> Result<Docu
 #[wasm_bindgen(typescript_custom_section)]
 const TS_OPTIMIZE: &'static str = r#"
 export interface OptimizeOptions {
+  /**
+   * - `safe` keeps all elements, ids, titles and descriptions, for images that scripts or styles
+   *   work with.
+   * - `default` is what runs without any options.
+   * - `aggressive` adds plugins whose output needs a current browser, and rounds to 2 decimals.
+   */
+  preset?: 'safe' | 'default' | 'aggressive';
   /** Numeric precision (number of decimal places). Defaults to 3. */
   precision?: number;
   /** Plugins to turn on that are off by default (e.g. "removeDimensions"). */
   enable?: string[];
   /** Plugins to turn off (e.g. "removeTitle"). */
   disable?: string[];
+  /** Which ids to keep: these, or the ones that start with one of the prefixes. */
+  cleanupIds?: CleanupIdsParams;
   /** Put this in front of all ids and class names, to inline several SVGs in one page. */
   prefixIds?: string;
   /**
@@ -51,11 +111,13 @@ export interface OptimizeOptions {
    */
   removeAttrs?: string[];
   /** Remove elements with one of these ids or classes. */
-  removeElementsByAttr?: { id?: string[]; class?: string[] };
+  removeElementsByAttr?: { id?: string | string[]; class?: string | string[] };
   /** Attributes to add to the root element, unless it has them already. */
   addAttributesToSVGElement?: Record<string, string>;
   /** Classes to add to the root element. */
   addClassesToSVGElement?: string[];
+  /** Run the plugins until the output stops getting smaller. Defaults to true. */
+  multipass?: boolean;
   /** Indent the output instead of writing it on one line. Defaults to false. */
   pretty?: boolean;
   /**
@@ -63,6 +125,39 @@ export interface OptimizeOptions {
    * returning it unchanged. Defaults to false.
    */
   strict?: boolean;
+  /**
+   * Plugins as in the configuration of SVGO: only the ones in the list run. Not together with
+   * `preset`.
+   */
+  plugins?: SvgoPlugin[];
+  /** SVGO's name for `precision`. */
+  floatPrecision?: number;
+  /** SVGO's way to set `pretty`. */
+  js2svg?: { pretty?: boolean };
+}
+
+export interface CleanupIdsParams {
+  /** Remove ids that nothing refers to. Defaults to true. */
+  remove?: boolean;
+  /** Shorten the other ids. Defaults to true. */
+  minify?: boolean;
+  preserve?: string | string[];
+  preservePrefixes?: string | string[];
+}
+
+export type SvgoPlugin = string | { name: string; params?: Record<string, any> };
+
+export interface OptimizeResult {
+  /** The optimized SVG. */
+  data: string;
+  /** Size of the input in bytes, as UTF-8. */
+  inputSize: number;
+  /** Size of `data` in bytes, as UTF-8. */
+  outputSize: number;
+  /** Names of the plugins that changed something. */
+  plugins: string[];
+  /** Why the input is returned unchanged, if it is not a valid SVG. */
+  error?: string;
 }
 
 /**
@@ -70,171 +165,109 @@ export interface OptimizeOptions {
  * `strict` is set. Throws if the options are invalid (for example an unknown plugin name).
  */
 export function optimize(svg: string, options?: OptimizeOptions): string;
+
+/** Like `optimize`, but also tells what it did. This is slower. */
+export function optimizeWithStats(svg: string, options?: OptimizeOptions): OptimizeResult;
+
+export interface PluginInfo {
+  name: string;
+  enabledByDefault: boolean;
+  /** The presets that run it. */
+  presets: ('safe' | 'default' | 'aggressive')[];
+}
+
+/** All plugins that `enable` and `disable` accept. */
+export function plugins(): PluginInfo[];
 "#;
 
 /// JavaScript entry point: `optimize(svg, options?)`.
 #[wasm_bindgen(js_name = optimize, skip_typescript)]
 pub fn optimize_js(svg: &str, options: JsValue) -> Result<String, JsError> {
-    let options = options_from_js(&options).map_err(|e| JsError::new(&e))?;
-    match optimize_to_document(svg, &options.optimize) {
-        Ok(doc) if options.pretty => Ok(printer::print_pretty(&doc)),
-        Ok(doc) => Ok(printer::print(&doc)),
-        Err(error) if options.strict => {
-            Err(JsError::new(&format!("svgtidy: invalid SVG: {error}")))
-        }
+    let config = config_from_js(&options)?;
+    match optimize_to_document(svg, &config.optimize) {
+        Ok(doc) => Ok(print_with(&doc, &config)),
+        Err(error) if config.strict => Err(invalid_svg(&error)),
         Err(_) => Ok(svg.to_string()),
     }
 }
 
-#[derive(Default)]
-struct JsOptions {
-    optimize: OptimizeOptions,
-    pretty: bool,
-    strict: bool,
-}
-
-const JS_OPTION_NAMES: [&str; 10] = [
-    "precision",
-    "enable",
-    "disable",
-    "prefixIds",
-    "removeAttrs",
-    "removeElementsByAttr",
-    "addAttributesToSVGElement",
-    "addClassesToSVGElement",
-    "pretty",
-    "strict",
-];
-
-fn options_from_js(value: &JsValue) -> Result<JsOptions, String> {
-    let mut js_options = JsOptions::default();
-    if value.is_undefined() || value.is_null() {
-        return Ok(js_options);
-    }
-    let Some(object) = value.dyn_ref::<js_sys::Object>() else {
-        return Err("svgtidy: options must be an object".to_string());
-    };
-    for name in js_sys::Object::keys(object).iter() {
-        let name = String::from(js_sys::JsString::from(name));
-        if !JS_OPTION_NAMES.contains(&name.as_str()) {
-            return Err(format!("svgtidy: unknown option: {name}"));
+/// JavaScript: `optimizeWithStats(svg, options?)`.
+#[wasm_bindgen(js_name = optimizeWithStats, skip_typescript)]
+pub fn optimize_with_stats_js(svg: &str, options: JsValue) -> Result<JsValue, JsError> {
+    let config = config_from_js(&options)?;
+    let mut error = None;
+    let (data, plugins) = match parser::parse(svg) {
+        Ok(mut doc) => {
+            let plugins = apply_and_report(&mut doc, &config.optimize);
+            (print_with(&doc, &config), plugins)
         }
-    }
-
-    js_options.pretty = boolean(value, "pretty")?;
-    js_options.strict = boolean(value, "strict")?;
-    let options = &mut js_options.optimize;
-
-    let precision = get_property(value, "precision")?;
-    if !precision.is_undefined() && !precision.is_null() {
-        let n = precision
-            .as_f64()
-            .ok_or("svgtidy: options.precision must be a number")?;
-        if n.fract() != 0.0 || !(0.0..=255.0).contains(&n) {
-            return Err("svgtidy: options.precision must be an integer between 0 and 255".into());
+        Err(e) if config.strict => return Err(invalid_svg(&e)),
+        Err(e) => {
+            error = Some(e);
+            (svg.to_string(), Vec::new())
         }
-        options.precision = n as usize;
-    }
-
-    options.enable = string_list(value, "enable")?.into_iter().collect();
-    options.disable = string_list(value, "disable")?.into_iter().collect();
-
-    options.params = params_from_js(value)?;
-    let checked = options.params.validate();
-    checked.map_err(|error| format!("svgtidy: options.{error}"))?;
-
-    let unknown = unknown_plugin_names(options);
-    if !unknown.is_empty() {
-        return Err(format!(
-            "svgtidy: unknown plugin(s): {}",
-            unknown.join(", ")
-        ));
-    }
-    Ok(js_options)
-}
-
-fn params_from_js(value: &JsValue) -> Result<PluginParams, String> {
-    let mut params = PluginParams {
-        remove_attrs: string_list(value, "removeAttrs")?,
-        add_classes: string_list(value, "addClassesToSVGElement")?,
-        ..Default::default()
     };
 
-    let prefix = get_property(value, "prefixIds")?;
-    if !prefix.is_undefined() && !prefix.is_null() {
-        let prefix = prefix.as_string();
-        params.prefix_ids = Some(prefix.ok_or("svgtidy: options.prefixIds must be a string")?);
+    let result = js_sys::Object::new();
+    let set = |name: &str, value: JsValue| {
+        // Can't fail for a new object.
+        let _ = js_sys::Reflect::set(&result, &name.into(), &value);
+    };
+    set("inputSize", (svg.len() as f64).into());
+    set("outputSize", (data.len() as f64).into());
+    set("data", data.into());
+    let plugins = plugins.into_iter().map(JsValue::from);
+    set("plugins", plugins.collect::<js_sys::Array>().into());
+    if let Some(error) = error {
+        set("error", error.into());
     }
-
-    if let Some(remove) = object(value, "removeElementsByAttr")? {
-        for name in js_sys::Object::keys(&remove).iter() {
-            let name = name.as_string().unwrap_or_default();
-            if name != "id" && name != "class" {
-                return Err(format!(
-                    "svgtidy: options.removeElementsByAttr only supports id and class, not {name}"
-                ));
-            }
-        }
-        params.remove_ids = string_list(&remove, "id")?;
-        params.remove_classes = string_list(&remove, "class")?;
-    }
-
-    if let Some(attributes) = object(value, "addAttributesToSVGElement")? {
-        for name in js_sys::Object::keys(&attributes).iter() {
-            let name = name.as_string().unwrap_or_default();
-            let value = get_property(&attributes, &name)?
-                .as_string()
-                .ok_or_else(|| {
-                    format!("svgtidy: options.addAttributesToSVGElement.{name} must be a string")
-                })?;
-            params.add_attributes.push((name, value));
-        }
-    }
-    Ok(params)
+    Ok(result.into())
 }
 
-fn object(value: &JsValue, key: &str) -> Result<Option<js_sys::Object>, String> {
-    let property = get_property(value, key)?;
-    if property.is_undefined() || property.is_null() {
-        return Ok(None);
-    }
-    let object = property.dyn_into::<js_sys::Object>();
-    object
-        .map(Some)
-        .map_err(|_| format!("svgtidy: options.{key} must be an object"))
+/// JavaScript: `plugins()`.
+#[wasm_bindgen(js_name = plugins, skip_typescript)]
+pub fn plugins_js() -> js_sys::Array {
+    let presets = config::PRESETS.map(|preset| {
+        let mut options = OptimizeOptions::default();
+        let _ = config::apply_preset(&mut options, preset);
+        (preset, options)
+    });
+    let plugins = plugin_descriptors().iter().map(|plugin| {
+        let presets = presets.iter();
+        let presets = presets.filter(|(_, options)| pipeline::is_enabled(plugin, options));
+        let presets: js_sys::Array = presets.map(|(name, _)| JsValue::from(*name)).collect();
+        let object = js_sys::Object::new();
+        let enabled = plugin.enabled_by_default;
+        let _ = js_sys::Reflect::set(&object, &"name".into(), &plugin.name.into());
+        let _ = js_sys::Reflect::set(&object, &"enabledByDefault".into(), &enabled.into());
+        let _ = js_sys::Reflect::set(&object, &"presets".into(), &presets);
+        object
+    });
+    plugins.collect()
 }
 
-fn boolean(value: &JsValue, key: &str) -> Result<bool, String> {
-    let property = get_property(value, key)?;
-    if property.is_undefined() || property.is_null() {
-        return Ok(false);
+fn print_with(doc: &Document, config: &Config) -> String {
+    if config.pretty {
+        printer::print_pretty(doc)
+    } else {
+        printer::print(doc)
     }
-    property
-        .as_bool()
-        .ok_or_else(|| format!("svgtidy: options.{} must be a boolean", key))
 }
 
-fn get_property(value: &JsValue, key: &str) -> Result<JsValue, String> {
-    js_sys::Reflect::get(value, &JsValue::from_str(key))
-        .map_err(|_| format!("svgtidy: could not read options.{}", key))
+fn invalid_svg(error: &str) -> JsError {
+    JsError::new(&format!("svgtidy: invalid SVG: {error}"))
 }
 
-fn string_list(value: &JsValue, key: &str) -> Result<Vec<String>, String> {
-    let list = get_property(value, key)?;
-    if list.is_undefined() || list.is_null() {
-        return Ok(Vec::new());
+/// The options are read as JSON, so that they work the same as in a configuration file.
+fn config_from_js(options: &JsValue) -> Result<Config, JsError> {
+    if options.is_undefined() || options.is_null() {
+        return Ok(Config::default());
     }
-    if !js_sys::Array::is_array(&list) {
-        return Err(format!(
-            "svgtidy: options.{} must be an array of strings",
-            key
-        ));
-    }
-    js_sys::Array::from(&list)
-        .iter()
-        .map(|item| {
-            item.as_string()
-                .ok_or_else(|| format!("svgtidy: options.{} must be an array of strings", key))
-        })
-        .collect()
+    let json = js_sys::JSON::stringify(options).ok();
+    let json = json.and_then(|json| JsValue::from(json).as_string());
+    let config = match json {
+        Some(json) => Config::from_json(&json),
+        None => Err("options must be an object".to_string()),
+    };
+    config.map_err(|error| JsError::new(&format!("svgtidy: {error}")))
 }

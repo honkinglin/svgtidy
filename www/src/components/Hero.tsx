@@ -41,7 +41,7 @@ export function Hero() {
                     <Zap className="w-8 h-8" />
                 </div>
                 <h3 className="text-xl font-bold mb-3 text-text">Blazing Fast</h3>
-                <p className="text-text-muted leading-relaxed">Up to 100x faster than traditional tools thanks to Rust's zero-cost abstractions.</p>
+                <p className="text-text-muted leading-relaxed">Optimizes thousands of icons in a fraction of a second, on all CPU cores.</p>
             </div>
              <div className="bg-surface p-8 rounded-2xl border border-border transition-all hover:-translate-y-1 hover:shadow-lg group">
                 <div className="mb-4 text-primary bg-primary/10 w-fit p-3 rounded-xl group-hover:scale-110 transition-transform duration-300">

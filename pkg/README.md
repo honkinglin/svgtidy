@@ -9,16 +9,17 @@
 
 It removes redundant information from SVG files (like comments, metadata, and hidden elements) and creates a minimized, cleaner version without affecting rendering.
 
-Compared to [SVGO](https://github.com/svg/svgo), `svgtidy` is designed to be fast while preserving SVG semantics.
+Coming from [SVGO](https://github.com/svg/svgo)? See the [migration guide](https://github.com/honkinglin/svgtidy/blob/main/docs/migrating-from-svgo.md).
 
 ---
 
 ## ⚡ Features
 
-- **Blazing Fast**: Built with Rust, `quick-xml` and `rayon`.
+- **Fast**: Built with Rust, `quick-xml` and `rayon`.
 - **Batch Processing**: Parallel directory scanning and optimization.
 - **AST-based**: Robust DOM-like mutations.
-- **Configurable**: Toggle plugins, set precision, and precision formatting.
+- **Configurable**: Presets, a config file, and a switch and parameters for each plugin. Reads configurations of SVGO.
+- **Bundlers**: Vite, webpack, Rspack, Next.js, Rollup and esbuild.
 - **Cross-Platform**: Runs on CLI, Node.js, and in the browser (WASM).
 
 ## 🚀 Installation & Usage
@@ -34,7 +35,7 @@ npm install svgtidy
 **Usage:**
 
 ```javascript
-import { optimize } from 'svgtidy';
+import { optimize, optimizeWithStats } from 'svgtidy';
 
 const svg = '<svg>...</svg>';
 const optimized = optimize(svg);
@@ -48,19 +49,12 @@ optimize(svg, {
   pretty: true,                // indent the output
   strict: true,                // throw if the SVG is not valid XML
 });
+
+// What it did
+const { data, inputSize, outputSize, plugins } = optimizeWithStats(svg);
 ```
 
-Some plugins take parameters, and run when these are set:
-
-```javascript
-optimize(svg, {
-  prefixIds: 'home-',                               // for several SVGs in one page
-  removeAttrs: ['data-*', 'path:fill'],             // attribute or element:attribute
-  removeElementsByAttr: { id: ['bg'], class: ['guide'] },
-  addAttributesToSVGElement: { 'aria-hidden': 'true' },
-  addClassesToSVGElement: ['icon'],
-});
-```
+See [Configuration](#configuration) for all options.
 
 Invalid XML is returned unchanged unless `strict` is set; invalid options (such as an unknown option or plugin name) throw.
 The package works in bundlers, browsers and Node.js (a Node build is picked automatically).
@@ -82,15 +76,25 @@ cargo install --path .
 **Usage:**
 
 ```bash
-# Optimize a single file
+# One file
 svgtidy input.svg -o output.svg
 
-# Optimize a directory (recursive, -o is required; failures exit with code 1)
+# A directory with everything in it, or a glob
 svgtidy icons/ -o dist/
+svgtidy 'src/**/*.svg' --in-place
 
-# Set precision and disable specific plugins
-svgtidy input.svg -o output.svg -p 5 --disable removeTitle
+# From stdin to stdout
+cat input.svg | svgtidy - > output.svg
+
+# In CI: fails if a file is not optimized yet
+svgtidy icons/ --check
+
+# Only show what it would save
+svgtidy icons/ --dry-run
 ```
+
+It prints the sizes of each file and in total, unless there is `--quiet`. The exit code is 1 if a file
+could not be optimized; the others are written nevertheless.
 
 ### ⚡ Vite
 
@@ -113,56 +117,149 @@ export default {
 - `import url from './icon.svg'` still returns a URL. In production builds the SVG is optimized and inlined as a data URL when it is under `build.assetsInlineLimit`, like Vite does by default.
 - `import markup from './icon.svg?raw'` returns the optimized markup.
 - SVGs referenced from CSS are optimized in the build output.
-- In dev, URL imports serve the original file.
+- In dev, SVGs are optimized when they are served, so that they look like in production. Turn this off with `svgtidy({ dev: false })`. Files in `public` stay as they are, in dev and in builds.
 
-### 📦 Webpack
+### Rollup
 
-Install the Webpack loader:
+The plugin is part of the `svgtidy` package.
+
+```javascript
+// rollup.config.js
+import svgtidy from 'svgtidy/rollup';
+
+export default {
+  plugins: [svgtidy({ precision: 2 })]
+}
+```
+
+`import icon from './icon.svg'` gives a data URL, or the markup with `as: 'markup'`. With `as: false`
+another plugin handles imports. SVG files that other plugins add to the output are optimized, too.
+
+### esbuild
+
+Part of the `svgtidy` package. The loader that is set for `.svg` decides what an import gives
+(`dataurl` if there is none).
+
+```javascript
+import { build } from 'esbuild';
+import svgtidy from 'svgtidy/esbuild';
+
+await build({
+  entryPoints: ['src/index.js'],
+  bundle: true,
+  outdir: 'dist',
+  loader: { '.svg': 'file' },
+  plugins: [svgtidy({ precision: 2 })],
+});
+```
+
+### webpack and Rspack
 
 ```bash
 npm install svgtidy-loader
 ```
 
-**Usage (`webpack.config.js`):**
-
 ```javascript
+// webpack.config.js or rspack.config.js
 module.exports = {
   module: {
     rules: [
       {
         test: /\.svg$/,
-        use: [
-          {
-            loader: 'svgtidy-loader',
-            options: { precision: 2, disable: ['removeTitle'] }
-          }
-        ]
+        type: 'asset',
+        use: [{ loader: 'svgtidy-loader', options: { precision: 2 } }]
       }
     ]
   }
 }
 ```
 
-## ⚙️ Configuration (CLI)
+### Next.js
+
+Install `svgtidy-loader`, too.
+
+```javascript
+// next.config.mjs
+export default {
+  turbopack: {
+    rules: { '*.svg': { loaders: ['svgtidy-loader'], as: '*.svg' } }
+  }
+}
+```
+
+With `next build --webpack`, imports of SVG files give the URL instead of an object for `next/image`:
+
+```javascript
+export default {
+  webpack(config) {
+    config.module.rules.push({ test: /\.svg$/, type: 'asset/resource', use: ['svgtidy-loader'] });
+    return config;
+  }
+}
+```
+
+<a id="configuration"></a>
+
+## ⚙️ Configuration
+
+The CLI reads `svgtidy.config.json` from the current directory or one above it. These are the same
+options as in JavaScript:
+
+```json
+{
+  "preset": "default",
+  "precision": 3,
+  "disable": ["removeTitle"],
+  "enable": ["removeDimensions"],
+  "cleanupIds": { "preserve": ["logo"], "preservePrefixes": ["icon-"] }
+}
+```
+
+| Option | |
+| :--- | :--- |
+| `preset` | `default`; `safe` keeps all elements, ids, titles and descriptions, for images that scripts or styles work with; `aggressive` adds plugins whose output needs a current browser, and rounds to 2 decimals |
+| `precision` | Decimal places, 3 by default |
+| `enable`, `disable` | [Plugins](https://github.com/honkinglin/svgtidy/blob/main/docs/plugins.md) to turn on and off |
+| `cleanupIds` | Ids to keep: `preserve`, `preservePrefixes`; `remove: false` and `minify: false` turn off one half |
+| `prefixIds` | A prefix for ids and classes, for several SVGs in one page |
+| `removeAttrs` | Attributes to remove, such as `data-*` or `path:fill` |
+| `removeElementsByAttr` | `{ "id": ["bg"], "class": ["guide"] }` |
+| `addAttributesToSVGElement` | `{ "aria-hidden": "true" }` |
+| `addClassesToSVGElement` | `["icon"]` |
+| `multipass` | Run again until the output stops getting smaller, `true` by default |
+| `pretty` | Indent the output |
+| `plugins` | The list of an SVGO configuration, see [Migrating from SVGO](https://github.com/honkinglin/svgtidy/blob/main/docs/migrating-from-svgo.md) |
+
+Unknown options are errors. Options on the command line win over the file.
+
+### Command line options
 
 ```text
-Usage: svgtidy [OPTIONS] <INPUT>
+Usage: svgtidy [OPTIONS] <INPUT>...
 
 Arguments:
-  <INPUT>  Input file or directory
+  <INPUT>...  Files, directories (searched for .svg files) or quoted glob patterns; `-` reads from stdin
 
 Options:
-  -o, --output <OUTPUT>    Output file or directory
-  -p, --precision <PRECISION>  Set numeric precision [default: 3]
-      --enable <ENABLE>    Enable specific plugins (comma-separated)
-      --disable <DISABLE>  Disable specific plugins (comma-separated)
-      --prefix-ids <PREFIX>         Put this in front of all ids and class names
-      --remove-attrs <PATTERN>      Remove attributes, e.g. "data-*,path:fill" (comma-separated)
-      --remove-elements <SELECTOR>  Remove elements by #id or .class (comma-separated)
-      --add-attribute <NAME=VALUE>  Add an attribute to the root element (repeatable)
-      --add-class <CLASS>           Add classes to the root element (comma-separated)
-      --pretty             Pretty print output
-  -h, --help               Print help
+  -o, --output <OUTPUT>             Output file, or directory if there can be several files. Without it, a single file is written to stdout
+  -i, --in-place                    Overwrite the input files
+      --check                       Write nothing, and exit with code 1 if a file is not optimized yet
+      --dry-run                     Write nothing, only report the sizes
+  -q, --quiet                       Report errors only
+  -c, --config <FILE>               Configuration file [default: svgtidy.config.json in this directory or one above]
+      --no-config                   Don't look for a configuration file
+      --preset <PRESET>             Set of plugins to start from: safe, default or aggressive
+  -p, --precision <PRECISION>       Set numeric precision [default: 3]
+      --enable <ENABLE>             Enable specific plugins (comma-separated list)
+      --disable <DISABLE>           Disable specific plugins (comma-separated list)
+      --prefix-ids <PREFIX>         Put this in front of all ids and class names (prefixIds)
+      --remove-attrs <PATTERN>      Remove attributes, as `attribute` or `element:attribute` with `*` as a wildcard (comma-separated list, removeAttrs)
+      --remove-elements <SELECTOR>  Remove elements by `#id` or `.class` (comma-separated list, removeElementsByAttr)
+      --add-attribute <NAME=VALUE>  Add an attribute to the root element, can be repeated (addAttributesToSVGElement)
+      --add-class <CLASS>           Add classes to the root element (comma-separated list, addClassesToSVGElement)
+      --pretty                      Pretty print output (disable minification)
+  -h, --help                        Print help
+  -V, --version                     Print version
 ```
 
 ## 🔌 Plugins
@@ -196,11 +293,11 @@ Options:
 | `moveGroupAttrsToElems`| Moves attributes from groups to elements. |
 | `moveElemsAttrsToGroup`| Moves common attributes from elements to groups. |
 
-*(And more...)*
+[docs/plugins.md](https://github.com/honkinglin/svgtidy/blob/main/docs/plugins.md) describes all plugins, with an example for each.
 
 All of them run again until the output stops getting smaller.
 
-These are off by default, because they can change how an image looks or behaves; turn them on with `--enable`:
+These are off by default, because they can change how an image looks or behaves; turn them on with `enable`:
 
 | Plugin Name | Description |
 | :--- | :--- |
@@ -215,10 +312,15 @@ These are off by default, because they can change how an image looks or behaves;
 
 ## 📊 Benchmarks
 
-| Scenario | Input Size | svgtidy Time | vs SVGO (Node) |
-| :--- | :--- | :--- | :--- |
-| **Simple Icon** | ~0.5 KB | **~16 µs** | **~100x Faster** |
-| **Complex SVG** | ~30 KB | **~1 ms** | **~50x Faster** |
+Measured on an Apple M3 Pro, with SVGO 4.
+
+- **Command line**: 5,808 Tabler icons in 0.32 s, SVGO needs 1.44 s (4.5x).
+- **WebAssembly in Node.js**: 2 to 3 times as fast as SVGO with `multipass`, on about 500 files each
+  of Tabler, Lucide, Twemoji, Devicon, Simple Icons and OpenMoji. SVGO with a single pass, its default,
+  takes about as long as svgtidy, which runs several.
+
+Size, compared with SVGO's default preset on about 300 files of each set: Tabler 6% smaller, OpenMoji
+3%, Twemoji 2%, Simple Icons 2%, Devicon 1%, Material Symbols the same, Lucide 2% larger.
 
 ## 🛠 Development
 
@@ -233,7 +335,8 @@ The JS test scripts use the package in `pkg/`. After changing Rust code, rebuild
 ### Running Tests
 
 - **Rust**: `cargo test`. This includes a render test: every SVG in `test-cases/` and [`tests/corpus/`](tests/corpus/README.md) is rendered with [resvg](https://github.com/linebender/resvg) before and after optimizing, and the pixels are compared. Run it on your own files with `SVGTIDY_CORPUS=path/to/svgs cargo test --release --test render_test`.
-- **JS/WASM**: `npm --prefix npm test`
+- **JS/WASM**: `npm --prefix npm test`, and `npm --prefix npm run test:integrations` for the bundlers (after `npm install` in `npm/`)
+- **Plugin docs**: a test compares the examples in `docs/plugins.md` with the real output; `UPDATE_DOCS=1 cargo test --test docs_test` updates them.
 - **Fuzzing** (needs nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)):
 
   ```bash

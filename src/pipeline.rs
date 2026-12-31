@@ -1,6 +1,6 @@
 use crate::plugins::util::{selectors_depend_on_siblings, stylesheet_selectors};
 use crate::plugins::{
-    CleanupAttrs, CleanupEnableBackground, CleanupIds, CleanupListOfValues, CleanupNumericValues,
+    CleanupAttrs, CleanupEnableBackground, CleanupListOfValues, CleanupNumericValues,
     CollapseGroups, ConvertColors, ConvertEllipseToCircle, ConvertOneStopGradients,
     ConvertPathData, ConvertShapeToPath, ConvertStyleToAttrs, ConvertTransform, InlineStyles,
     MergePaths, MergeStyles, MinifyStyles, MoveElemsAttrsToGroup, MoveGroupAttrsToElems, Plugin,
@@ -14,23 +14,32 @@ use crate::plugins::{
 };
 use crate::printer;
 use crate::tree::Document;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct OptimizeOptions {
+    /// Number of decimals.
     pub precision: usize,
+    /// Another number of decimals for some plugins.
+    pub precisions: HashMap<String, usize>,
+    /// Plugins to turn on that are off by default.
     pub enable: HashSet<String>,
+    /// Plugins to turn off. This wins over `enable`.
     pub disable: HashSet<String>,
     pub params: PluginParams,
+    /// Run the plugins until the output stops getting smaller, not only once.
+    pub multipass: bool,
 }
 
 impl Default for OptimizeOptions {
     fn default() -> Self {
         Self {
             precision: 3,
+            precisions: HashMap::new(),
             enable: HashSet::new(),
             disable: HashSet::new(),
             params: PluginParams::default(),
+            multipass: true,
         }
     }
 }
@@ -246,17 +255,37 @@ pub fn plugin_descriptors() -> &'static [PluginDescriptor] {
 /// Runs all plugins, again and again until the output does not get shorter anymore: what one plugin
 /// does can make room for one that ran before it.
 pub fn apply_default_pipeline(doc: &mut Document, options: &OptimizeOptions) {
+    run(doc, options, &mut None);
+}
+
+/// Like `apply_default_pipeline`. Returns the names of the plugins that changed something.
+pub fn apply_and_report(doc: &mut Document, options: &OptimizeOptions) -> Vec<&'static str> {
+    let mut changed = Some(HashSet::new());
+    run(doc, options, &mut changed);
+    let changed = changed.unwrap_or_default();
+    let names = plugin_descriptors().iter().map(|plugin| plugin.name);
+    names.filter(|name| changed.contains(name)).collect()
+}
+
+/// Collects the names of plugins that changed something, if that is asked for: finding out takes
+/// a copy of the document for each plugin.
+type Changed = Option<HashSet<&'static str>>;
+
+fn run(doc: &mut Document, options: &OptimizeOptions, changed: &mut Changed) {
     options.params.apply_before(doc);
-    run_until_stable(doc, options);
+    run_until_stable(doc, options, changed);
     options.params.apply_after(doc);
 }
 
-fn run_until_stable(doc: &mut Document, options: &OptimizeOptions) {
-    run_plugins(doc, options);
+fn run_until_stable(doc: &mut Document, options: &OptimizeOptions, changed: &mut Changed) {
+    run_plugins(doc, options, changed);
+    if !options.multipass {
+        return;
+    }
     let mut length = printer::print(doc).len();
     for _ in 1..MAX_PASSES {
         let before = doc.root.clone();
-        run_plugins(doc, options);
+        run_plugins(doc, options, changed);
         if doc.root == before {
             break;
         }
@@ -271,28 +300,36 @@ fn run_until_stable(doc: &mut Document, options: &OptimizeOptions) {
 
 const MAX_PASSES: usize = 10;
 
-fn run_plugins(doc: &mut Document, options: &OptimizeOptions) {
+type ActivePlugin = (usize, Box<dyn Plugin>);
+
+fn apply_all(plugins: &[ActivePlugin], doc: &mut Document, changed: &mut Changed) {
+    for (index, plugin) in plugins {
+        let before = changed.is_some().then(|| doc.root.clone());
+        plugin.apply(doc);
+        if let (Some(changed), Some(before)) = (changed.as_mut(), before) {
+            if before != doc.root {
+                changed.insert(plugin_descriptors()[*index].name);
+            }
+        }
+    }
+}
+
+fn run_plugins(doc: &mut Document, options: &OptimizeOptions, changed: &mut Changed) {
     let features = document_features(doc);
     let plugins = resolve_plugins(options, &features);
     let (first, last) = GROUP_PLUGINS;
     let start = plugins.partition_point(|(index, _)| *index < plugin_index(first));
     let end = plugins.partition_point(|(index, _)| *index <= plugin_index(last));
 
-    for (_, plugin) in &plugins[..start] {
-        plugin.apply(doc);
-    }
+    apply_all(&plugins[..start], doc, changed);
     for _ in 0..MAX_GROUP_PASSES {
         let before = features.has_group.then(|| doc.root.clone());
-        for (_, plugin) in &plugins[start..end] {
-            plugin.apply(doc);
-        }
+        apply_all(&plugins[start..end], doc, changed);
         if before.is_none_or(|before| before == doc.root) {
             break;
         }
     }
-    for (_, plugin) in &plugins[end..] {
-        plugin.apply(doc);
-    }
+    apply_all(&plugins[end..], doc, changed);
 }
 
 /// The first and the last of the plugins that restructure groups. Collapsing one group can make
@@ -324,16 +361,13 @@ pub fn unknown_plugin_names(options: &OptimizeOptions) -> Vec<String> {
     unknown
 }
 
-fn resolve_plugins(
-    options: &OptimizeOptions,
-    features: &DocumentFeatures,
-) -> Vec<(usize, Box<dyn Plugin>)> {
+fn resolve_plugins(options: &OptimizeOptions, features: &DocumentFeatures) -> Vec<ActivePlugin> {
     plugin_descriptors()
         .iter()
         .enumerate()
         .filter(|(_, descriptor)| is_enabled(descriptor, options))
         .filter(|(_, descriptor)| should_run_plugin(descriptor.name, features))
-        .map(|(index, descriptor)| (index, build_plugin(descriptor.name, options.precision)))
+        .map(|(index, descriptor)| (index, build_plugin(descriptor.name, options)))
         .collect()
 }
 
@@ -414,7 +448,7 @@ fn should_run_plugin(name: &str, features: &DocumentFeatures) -> bool {
     }
 }
 
-fn is_enabled(descriptor: &PluginDescriptor, options: &OptimizeOptions) -> bool {
+pub(crate) fn is_enabled(descriptor: &PluginDescriptor, options: &OptimizeOptions) -> bool {
     if options.disable.contains(descriptor.name) {
         return false;
     }
@@ -426,7 +460,9 @@ fn is_enabled(descriptor: &PluginDescriptor, options: &OptimizeOptions) -> bool 
     descriptor.enabled_by_default
 }
 
-fn build_plugin(name: &str, precision: usize) -> Box<dyn Plugin> {
+fn build_plugin(name: &str, options: &OptimizeOptions) -> Box<dyn Plugin> {
+    let precision = options.precisions.get(name).copied();
+    let precision = precision.unwrap_or(options.precision);
     match name {
         "removeDoctype" => Box::new(RemoveDoctype),
         "removeXMLProcInst" => Box::new(RemoveXMLProcInst),
@@ -455,7 +491,7 @@ fn build_plugin(name: &str, precision: usize) -> Box<dyn Plugin> {
         "moveGroupAttrsToElems" => Box::new(MoveGroupAttrsToElems),
         "moveElemsAttrsToGroup" => Box::new(MoveElemsAttrsToGroup),
         "convertOneStopGradients" => Box::new(ConvertOneStopGradients),
-        "cleanupIds" => Box::new(CleanupIds),
+        "cleanupIds" => Box::new(options.params.cleanup_ids.clone()),
         "removeUselessDefs" => Box::new(RemoveUselessDefs),
         "removeEmptyContainers" => Box::new(RemoveEmptyContainers),
         "removeHiddenElems" => Box::new(RemoveHiddenElems),

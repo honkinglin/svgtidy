@@ -3,12 +3,14 @@
 use crate::plugins::collections::{
     find_all_ids, hash_references, is_idref_list_attr, timing_reference,
 };
-use crate::plugins::Plugin;
+use crate::plugins::{CleanupIds, Plugin};
 use crate::tree::{Document, Element, Node};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Default)]
 pub struct PluginParams {
+    /// `cleanupIds`: which ids to keep. This one runs without parameters, too.
+    pub cleanup_ids: CleanupIds,
     /// `prefixIds`: put this in front of all ids and class names, so that several SVGs can be
     /// inlined in one page.
     pub prefix_ids: Option<String>,

@@ -6,7 +6,36 @@ use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::{HashMap, HashSet};
 
-pub struct CleanupIds;
+/// Shortens the ids that are used, and removes the others.
+#[derive(Debug, Clone)]
+pub struct CleanupIds {
+    /// Remove ids that nothing refers to.
+    pub remove: bool,
+    /// Give the others short names.
+    pub minify: bool,
+    /// Keep these ids as they are.
+    pub preserve: HashSet<String>,
+    /// Keep ids that start with one of these.
+    pub preserve_prefixes: Vec<String>,
+}
+
+impl Default for CleanupIds {
+    fn default() -> Self {
+        Self {
+            remove: true,
+            minify: true,
+            preserve: HashSet::new(),
+            preserve_prefixes: Vec::new(),
+        }
+    }
+}
+
+impl CleanupIds {
+    fn is_preserved(&self, id: &str) -> bool {
+        let has_prefix = |prefix: &String| id.starts_with(prefix.as_str());
+        self.preserve.contains(id) || self.preserve_prefixes.iter().any(has_prefix)
+    }
+}
 
 impl Plugin for CleanupIds {
     fn apply(&self, doc: &mut Document) {
@@ -29,7 +58,20 @@ impl Plugin for CleanupIds {
         let mut all_ids = HashSet::new();
         find_all_ids(&doc.root, &mut all_ids);
 
-        let rename_map = build_rename_map(&doc.root, &used_ids, &external_ids, &all_ids);
+        for id in &all_ids {
+            if self.is_preserved(id) {
+                external_ids.insert(id.clone());
+                used_ids.insert(id.clone());
+            } else if !self.remove {
+                used_ids.insert(id.clone());
+            }
+        }
+
+        let rename_map = if self.minify {
+            build_rename_map(&doc.root, &used_ids, &external_ids, &all_ids)
+        } else {
+            HashMap::new()
+        };
 
         cleanup_ids_in_nodes(&mut doc.root, &used_ids, &rename_map);
     }
@@ -189,7 +231,7 @@ mod tests {
         let expected = "<svg><rect/><rect id=\"a\"/><use href=\"#a\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
-        CleanupIds.apply(&mut doc);
+        CleanupIds::default().apply(&mut doc);
         let output = printer::print(&doc);
 
         assert_eq!(output, expected);
@@ -201,7 +243,7 @@ mod tests {
         let expected = "<svg><linearGradient id=\"a\"/><rect fill=\"url(#a)\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
-        CleanupIds.apply(&mut doc);
+        CleanupIds::default().apply(&mut doc);
         let output = printer::print(&doc);
 
         assert_eq!(output, expected);
@@ -213,7 +255,7 @@ mod tests {
         let expected = "<svg><title id=\"a\">Name</title><rect aria-labelledby=\"a\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
-        CleanupIds.apply(&mut doc);
+        CleanupIds::default().apply(&mut doc);
         let output = printer::print(&doc);
 
         assert_eq!(output, expected);
@@ -224,7 +266,7 @@ mod tests {
         let input = "<svg><path id=\"p\"/><animate href=\"#p\" begin=\"p.end\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
-        CleanupIds.apply(&mut doc);
+        CleanupIds::default().apply(&mut doc);
         let output = printer::print(&doc);
 
         assert_eq!(output, input);
@@ -235,7 +277,7 @@ mod tests {
         let input = "<svg><style>#hero{fill:red}</style><path id=\"hero\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
-        CleanupIds.apply(&mut doc);
+        CleanupIds::default().apply(&mut doc);
 
         assert_eq!(printer::print(&doc), input);
     }
@@ -246,7 +288,7 @@ mod tests {
         let expected = "<svg><symbol id=\"icon-home\"><path/></symbol><linearGradient id=\"a\"/><rect fill=\"url(#a)\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
-        CleanupIds.apply(&mut doc);
+        CleanupIds::default().apply(&mut doc);
         assert_eq!(printer::print(&doc), expected);
     }
 
@@ -257,7 +299,7 @@ mod tests {
         let expected = "<svg><symbol id=\"a\"><path/></symbol><use href=\"#a\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
-        CleanupIds.apply(&mut doc);
+        CleanupIds::default().apply(&mut doc);
         assert_eq!(printer::print(&doc), expected);
     }
 
@@ -266,7 +308,7 @@ mod tests {
         let input = "<svg><linearGradient id=\"b\"/><linearGradient id=\"cc\"/><rect fill=\"url(#b)\"/><rect fill=\"url(#cc)\"/></svg>";
 
         let mut doc = parser::parse(input).unwrap();
-        CleanupIds.apply(&mut doc);
+        CleanupIds::default().apply(&mut doc);
         let output = printer::print(&doc);
         assert_eq!(output.matches("id=\"b\"").count(), 1, "{output}");
         assert!(output.contains("fill=\"url(#b)\""), "{output}");

@@ -5,5 +5,5 @@ import { __wbg_set_wasm } from "./svgtidy_bg.js";
 __wbg_set_wasm(wasm);
 wasm.__wbindgen_start();
 export {
-    optimize
+    optimize, optimizeWithStats, plugins
 } from "./svgtidy_bg.js";

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.0
+
+The Vite plugin and the webpack loader are released as 0.5.0 with this version.
+
+### Added
+
+- Configuration file `svgtidy.config.json` for the CLI, with the same options as in JavaScript.
+- Presets: `safe`, `default` and `aggressive`.
+- `cleanupIds` takes parameters: `preserve`, `preservePrefixes`, `remove` and `minify`.
+- `plugins` accepts the list of an SVGO configuration. See the new
+  [migration guide](docs/migrating-from-svgo.md).
+- CLI: several inputs, globs, `-` for stdin, `--in-place`, `--check`, `--dry-run`, `--quiet`,
+  `--config`, `--no-config` and `--preset`. It reports the size of each file and in total.
+- JavaScript: `optimizeWithStats` returns the sizes and the plugins that changed something, and
+  `plugins()` lists all plugins.
+- Plugins for Rollup and esbuild, as `svgtidy/rollup` and `svgtidy/esbuild`.
+- `vite-plugin-svgtidy` optimizes SVGs in dev, too. `dev: false` turns this off.
+- [Documentation of all plugins](docs/plugins.md) with examples, and examples on docs.rs.
+- Playground: presets, a switch for each plugin, precision, a comparison side by side, a diff, and
+  links to share.
+
+### Changed
+
+- `multipass: false` turns off the repeated runs.
+- Rust: `OptimizeOptions` has the new fields `multipass` and `precisions`, and there is a new module
+  `config`.
+- The README said that svgtidy is 50 to 100 times as fast as SVGO. Measured again, it is 4.5 times on
+  the command line, and 2 to 3 times as WebAssembly.
+
 ## 0.3.1
 
 ### Fixed

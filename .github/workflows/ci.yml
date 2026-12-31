@@ -39,6 +39,12 @@ jobs:
       # the committed one can't work. Test the rebuilt package instead.
       - name: Test pkg
         run: npm --prefix npm test
+      # Installed outside of the workspace in npm/, whose packages may depend on a version of svgtidy
+      # that is about to be published.
+      - name: Test integrations
+        run: |
+          npm install --no-save --no-package-lock esbuild@0.25 rollup@4 vite@5
+          npm --prefix npm run test:integrations
 
   fuzz:
     runs-on: ubuntu-latest

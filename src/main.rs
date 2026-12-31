@@ -1,27 +1,61 @@
 use clap::Parser;
 use rayon::prelude::*;
+use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+use svgtidy::config::{apply_preset, Config};
 use svgtidy::optimize_to_document;
 use svgtidy::pipeline::{unknown_plugin_names, OptimizeOptions};
-use svgtidy::plugins::PluginParams;
 use svgtidy::printer;
 use walkdir::WalkDir;
+
+const CONFIG_FILE: &str = "svgtidy.config.json";
 
 #[derive(Parser, Debug, Clone)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Input file or directory
-    input: PathBuf,
+    /// Files, directories (searched for .svg files) or quoted glob patterns; `-` reads from stdin
+    #[arg(required = true)]
+    input: Vec<String>,
 
-    /// Output file or directory (optional)
+    /// Output file, or directory if there can be several files. Without it, a single file is
+    /// written to stdout
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// Set numeric precision
-    #[arg(short, long, default_value_t = 3)]
-    precision: u8,
+    /// Overwrite the input files
+    #[arg(short, long, conflicts_with = "output")]
+    in_place: bool,
+
+    /// Write nothing, and exit with code 1 if a file is not optimized yet
+    #[arg(long, conflicts_with_all = ["output", "in_place", "dry_run"])]
+    check: bool,
+
+    /// Write nothing, only report the sizes
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Report errors only
+    #[arg(short, long)]
+    quiet: bool,
+
+    /// Configuration file [default: svgtidy.config.json in this directory or one above]
+    #[arg(short, long, value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    /// Don't look for a configuration file
+    #[arg(long, conflicts_with = "config")]
+    no_config: bool,
+
+    /// Set of plugins to start from: safe, default or aggressive
+    #[arg(long)]
+    preset: Option<String>,
+
+    /// Set numeric precision [default: 3]
+    #[arg(short, long)]
+    precision: Option<u8>,
 
     /// Enable specific plugins (comma-separated list)
     #[arg(long, value_delimiter = ',')]
@@ -57,13 +91,61 @@ struct Args {
     pretty: bool,
 }
 
-fn build_params(args: &Args) -> Result<PluginParams, String> {
-    let mut params = PluginParams {
-        prefix_ids: args.prefix_ids.clone(),
-        remove_attrs: args.remove_attrs.clone(),
-        add_classes: args.add_class.clone(),
-        ..Default::default()
+/// The configuration file with the command line on top.
+fn build_config(args: &Args) -> Result<Config, String> {
+    let file = match &args.config {
+        Some(file) => Some(file.clone()),
+        None if args.no_config => None,
+        None => find_config(),
     };
+    let mut config = match file {
+        Some(file) => fs::read_to_string(&file)
+            .map_err(|error| error.to_string())
+            .and_then(|json| Config::from_json(&json))
+            .map_err(|error| format!("{}: {error}", file.display()))?,
+        None => Config::default(),
+    };
+
+    config.pretty |= args.pretty;
+    let options = &mut config.optimize;
+    if let Some(preset) = &args.preset {
+        // Replaces the plugins that the file turns on and off.
+        let defaults = OptimizeOptions::default();
+        options.enable = defaults.enable;
+        options.disable = defaults.disable;
+        apply_preset(options, preset)?;
+    }
+    if let Some(precision) = args.precision {
+        options.precision = precision as usize;
+        options.precisions.clear();
+    }
+    for name in &args.enable {
+        options.disable.remove(name);
+        options.enable.insert(name.clone());
+    }
+    options.disable.extend(args.disable.iter().cloned());
+    let unknown = unknown_plugin_names(options);
+    if !unknown.is_empty() {
+        return Err(format!("Unknown plugin(s): {}", unknown.join(", ")));
+    }
+    add_params(options, args)?;
+    Ok(config)
+}
+
+/// Looks in the current directory and the ones above it.
+fn find_config() -> Option<PathBuf> {
+    let current = std::env::current_dir().ok()?;
+    let mut files = current.ancestors().map(|dir| dir.join(CONFIG_FILE));
+    files.find(|file| file.is_file())
+}
+
+fn add_params(options: &mut OptimizeOptions, args: &Args) -> Result<(), String> {
+    let params = &mut options.params;
+    if let Some(prefix) = &args.prefix_ids {
+        params.prefix_ids = Some(prefix.clone());
+    }
+    params.remove_attrs.extend(args.remove_attrs.clone());
+    params.add_classes.extend(args.add_class.clone());
     for selector in &args.remove_elements {
         if let Some(id) = selector.strip_prefix('#') {
             params.remove_ids.push(id.to_string());
@@ -79,129 +161,299 @@ fn build_params(args: &Args) -> Result<PluginParams, String> {
         let (name, value) = attribute
             .split_once('=')
             .ok_or_else(|| format!("--add-attribute needs NAME=VALUE, not {attribute:?}"))?;
+        // Instead of the one from the configuration file.
+        params.add_attributes.retain(|(other, _)| other != name);
         let attribute = (name.to_string(), value.to_string());
         params.add_attributes.push(attribute);
     }
-    params.validate()?;
-    Ok(params)
+    params.validate()
 }
 
-fn build_options(args: &Args) -> Result<OptimizeOptions, String> {
-    let options = OptimizeOptions {
-        precision: args.precision as usize,
-        enable: args.enable.iter().cloned().collect(),
-        disable: args.disable.iter().cloned().collect(),
-        params: build_params(args)?,
-    };
-
-    let unknown = unknown_plugin_names(&options);
-    if unknown.is_empty() {
-        Ok(options)
+fn optimize(text: &str, config: &Config) -> Result<String, String> {
+    let doc = optimize_to_document(text, &config.optimize)
+        .map_err(|error| format!("Parse error: {error}"))?;
+    Ok(if config.pretty {
+        printer::print_pretty(&doc)
     } else {
-        Err(format!("Unknown plugin(s): {}", unknown.join(", ")))
-    }
+        printer::print(&doc)
+    })
 }
 
-fn process_string(text: &str, options: &OptimizeOptions, pretty: bool) -> Result<String, String> {
-    let doc = optimize_to_document(text, options).map_err(|e| format!("Parse error: {}", e))?;
-    if pretty {
-        Ok(printer::print_pretty(&doc))
-    } else {
-        Ok(printer::print(&doc))
-    }
+/// An input file, and its path below an output directory.
+struct Input {
+    path: PathBuf,
+    relative: PathBuf,
 }
 
-fn main() {
-    let args = Args::parse();
-    let options = match build_options(&args) {
-        Ok(options) => options,
-        Err(error) => {
-            eprintln!("Error: {}", error);
-            std::process::exit(1);
-        }
-    };
-
-    if args.input.is_dir() {
-        // Batch Mode: an output directory is required so files are never silently dropped
-        // or overwritten in place.
-        let out_dir = match args.output {
-            Some(ref dir) => dir.clone(),
-            None => {
-                eprintln!(
-                    "Error: an output directory is required when the input is a directory (use -o <DIR>)"
-                );
-                std::process::exit(1);
+/// Finds all files. The second value is false if there is exactly one, named as such.
+fn find_inputs(patterns: &[String]) -> Result<(Vec<Input>, bool), String> {
+    let mut inputs = Vec::new();
+    let mut may_be_several = patterns.len() > 1;
+    for pattern in patterns {
+        let path = Path::new(pattern);
+        if path.is_dir() {
+            may_be_several = true;
+            add_directory(path, path, &mut inputs);
+        } else if path.exists() || !pattern.contains(['*', '?', '[']) {
+            let relative = path.file_name().map(PathBuf::from).unwrap_or_default();
+            let path = path.to_path_buf();
+            inputs.push(Input { path, relative });
+        } else {
+            may_be_several = true;
+            let base = glob_base(path);
+            let matches = glob::glob(pattern).map_err(|e| format!("{pattern}: {e}"))?;
+            let before = inputs.len();
+            for path in matches.filter_map(Result::ok) {
+                if path.is_dir() {
+                    continue;
+                }
+                let relative = path.strip_prefix(&base).unwrap_or(&path).to_path_buf();
+                inputs.push(Input { path, relative });
             }
+            if inputs.len() == before {
+                return Err(format!("No files match {pattern}"));
+            }
+        }
+    }
+    inputs.sort_by(|a, b| a.path.cmp(&b.path));
+    inputs.dedup_by(|a, b| a.path == b.path);
+    Ok((inputs, may_be_several))
+}
+
+fn add_directory(directory: &Path, base: &Path, inputs: &mut Vec<Input>) {
+    for entry in WalkDir::new(directory).into_iter().filter_map(Result::ok) {
+        let path = entry.path();
+        let extension = path.extension().unwrap_or_default();
+        if entry.file_type().is_file() && extension.eq_ignore_ascii_case("svg") {
+            inputs.push(Input {
+                path: path.to_path_buf(),
+                relative: path.strip_prefix(base).unwrap_or(path).to_path_buf(),
+            });
+        }
+    }
+}
+
+/// The directories in front of the first wildcard.
+fn glob_base(pattern: &Path) -> PathBuf {
+    let has_wildcard = |part: &Component| {
+        let part = part.as_os_str().to_string_lossy();
+        part.contains(['*', '?', '['])
+    };
+    pattern
+        .components()
+        .take_while(|part| !has_wildcard(part))
+        .collect()
+}
+
+struct Outcome {
+    before: usize,
+    after: usize,
+    changed: bool,
+}
+
+/// Optimizes one file and writes the result, if there is somewhere to write it to.
+fn process(input: &Input, output: Option<&Path>, config: &Config) -> Result<Outcome, String> {
+    let text =
+        fs::read_to_string(&input.path).map_err(|error| format!("Could not read it: {error}"))?;
+    let result = optimize(&text, config)?;
+    // Many editors end files with a line break; that alone is no reason to change a file.
+    let changed = text.trim_end() != result.trim_end();
+    if let Some(output) = output {
+        if changed || output != input.path {
+            write(output, &result)?;
+        }
+    }
+    Ok(Outcome {
+        before: text.len(),
+        after: if changed { result.len() } else { text.len() },
+        changed,
+    })
+}
+
+fn write(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+    }
+    fs::write(path, content).map_err(|error| format!("Could not write {}: {error}", path.display()))
+}
+
+fn print_to_stdout(text: &str) -> Result<(), String> {
+    let mut stdout = std::io::stdout().lock();
+    let line_break = if text.ends_with('\n') { "" } else { "\n" };
+    match write!(stdout, "{text}{line_break}") {
+        // The reader has seen enough, as in `svgtidy a.svg | head -c 10`.
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("Could not write to stdout: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn format_sizes(before: usize, after: usize) -> String {
+    let percent = if before == 0 {
+        0.0
+    } else {
+        (after as f64 / before as f64 - 1.0) * 100.0
+    };
+    format!(
+        "{} -> {} ({percent:+.1}%)",
+        format_size(before),
+        format_size(after)
+    )
+}
+
+fn format_size(bytes: usize) -> String {
+    match bytes {
+        0..=1023 => format!("{bytes} B"),
+        1024..=1048575 => format!("{:.1} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1048576.0),
+    }
+}
+
+/// Returns whether everything went well.
+fn run(args: &Args) -> Result<bool, String> {
+    let config = build_config(args)?;
+
+    if args.input.iter().any(|input| input == "-") {
+        return run_stdin(args, &config);
+    }
+
+    let (inputs, may_be_several) = find_inputs(&args.input)?;
+    let writes = !args.check && !args.dry_run;
+    if writes && !args.in_place && args.output.is_none() {
+        if may_be_several {
+            return Err(
+                "several files need an output directory (-o <DIR>), or --in-place to overwrite them"
+                    .into(),
+            );
+        }
+        let path = &inputs[0].path;
+        let text = fs::read_to_string(path)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+        let result = optimize(&text, &config).map_err(|e| format!("{}: {e}", path.display()))?;
+        print_to_stdout(&result)?;
+        return Ok(true);
+    }
+
+    let outputs = output_paths(args, &inputs, may_be_several)?;
+    let results: Vec<_> = inputs
+        .par_iter()
+        .zip(&outputs)
+        .map(|(input, output)| {
+            let output = output.as_deref().filter(|_| writes);
+            process(input, output, &config)
+        })
+        .collect();
+    Ok(report(args, &inputs, &results))
+}
+
+fn run_stdin(args: &Args, config: &Config) -> Result<bool, String> {
+    if args.input.len() > 1 || args.in_place {
+        return Err("stdin (-) can't be used with other files or --in-place".into());
+    }
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|error| format!("Could not read stdin: {error}"))?;
+    let result = optimize(&text, config).map_err(|error| format!("stdin: {error}"))?;
+    let changed = text.trim_end() != result.trim_end();
+    if args.check || args.dry_run {
+        if !args.quiet {
+            println!("stdin: {}", format_sizes(text.len(), result.len()));
+        }
+        return Ok(!args.check || !changed);
+    }
+    match &args.output {
+        Some(output) => write(output, &result)?,
+        None => print_to_stdout(&result)?,
+    }
+    Ok(true)
+}
+
+/// Where to write each file, if anywhere.
+fn output_paths(
+    args: &Args,
+    inputs: &[Input],
+    may_be_several: bool,
+) -> Result<Vec<Option<PathBuf>>, String> {
+    if args.in_place {
+        return Ok(inputs.iter().map(|i| Some(i.path.clone())).collect());
+    }
+    let Some(output) = &args.output else {
+        return Ok(vec![None; inputs.len()]);
+    };
+    if !may_be_several && !output.is_dir() {
+        return Ok(vec![Some(output.clone())]);
+    }
+    let mut sources: HashMap<&Path, &Path> = HashMap::new();
+    for input in inputs {
+        if let Some(other) = sources.insert(&input.relative, &input.path) {
+            return Err(format!(
+                "{} and {} would both be written to {}",
+                other.display(),
+                input.path.display(),
+                output.join(&input.relative).display()
+            ));
+        }
+    }
+    let paths = inputs.iter().map(|i| Some(output.join(&i.relative)));
+    Ok(paths.collect())
+}
+
+fn report(args: &Args, inputs: &[Input], results: &[Result<Outcome, String>]) -> bool {
+    let (mut before, mut after, mut failed, mut changed) = (0, 0, 0, 0);
+    let mut lines = String::new();
+    for (input, result) in inputs.iter().zip(results) {
+        let path = input.path.display();
+        match result {
+            Ok(outcome) => {
+                before += outcome.before;
+                after += outcome.after;
+                changed += usize::from(outcome.changed);
+                // For --check only the files to look at.
+                if outcome.changed || !args.check {
+                    let sizes = format_sizes(outcome.before, outcome.after);
+                    lines += &format!("{path}: {sizes}\n");
+                }
+            }
+            Err(error) => {
+                failed += 1;
+                eprintln!("Error: {path}: {error}");
+            }
+        }
+    }
+
+    if !args.quiet {
+        let files = |n: usize| format!("{n} file{}", if n == 1 { "" } else { "s" });
+        let mut summary = if args.check {
+            format!("{} checked, {changed} not optimized", files(results.len()))
+        } else {
+            let sizes = format_sizes(before, after);
+            let done = if args.dry_run { " (dry run)" } else { "" };
+            format!("{}{done}: {sizes}", files(results.len() - failed))
         };
-
-        let files: Vec<PathBuf> = WalkDir::new(&args.input)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "svg"))
-            .map(|e| e.path().to_owned())
-            .collect();
-
-        println!("Found {} SVG files. Processing in parallel...", files.len());
-
-        let failures = AtomicUsize::new(0);
-        files.par_iter().for_each(|input_path| {
-            // Mirror structure: out_dir + (input_path - args.input)
-            let relative = input_path
-                .strip_prefix(&args.input)
-                .unwrap_or(input_path.as_path());
-            let output_path = out_dir.join(relative);
-
-            let result = fs::read_to_string(input_path)
-                .map_err(|e| format!("Could not read file: {}", e))
-                .and_then(|text| process_string(&text, &options, args.pretty))
-                .and_then(|out| {
-                    if let Some(parent) = output_path.parent() {
-                        fs::create_dir_all(parent)
-                            .map_err(|e| format!("Could not create {:?}: {}", parent, e))?;
-                    }
-                    fs::write(&output_path, out)
-                        .map_err(|e| format!("Could not write {:?}: {}", output_path, e))
-                });
-
-            if let Err(e) = result {
-                failures.fetch_add(1, Ordering::Relaxed);
-                eprintln!("Error processing {:?}: {}", input_path, e);
-            }
-        });
-
-        let failed = failures.into_inner();
-        println!(
-            "Done. {} optimized, {} failed.",
-            files.len() - failed,
-            failed
-        );
         if failed > 0 {
-            std::process::exit(1);
+            summary += &format!(", {failed} failed");
         }
-    } else {
-        // Single File Mode
-        match fs::read_to_string(&args.input) {
-            Ok(text) => match process_string(&text, &options, args.pretty) {
-                Ok(out) => {
-                    if let Some(output_path) = args.output {
-                        if let Err(e) = fs::write(&output_path, out) {
-                            eprintln!("Could not write {:?}: {}", output_path, e);
-                            std::process::exit(1);
-                        }
-                    } else {
-                        println!("{}", out);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Error: {}", e);
-                    std::process::exit(1);
-                }
-            },
-            Err(e) => {
-                eprintln!("Could not read input file: {}", e);
-                std::process::exit(1);
-            }
+        // One file has said it all, unless something is to be explained.
+        if results.len() != 1 || args.check || args.dry_run {
+            lines += &summary;
+        }
+        if !lines.is_empty() {
+            let _ = print_to_stdout(&lines);
+        }
+    }
+    failed == 0 && (!args.check || changed == 0)
+}
+
+fn main() -> ExitCode {
+    match run(&Args::parse()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            ExitCode::FAILURE
         }
     }
 }

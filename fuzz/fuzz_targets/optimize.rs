@@ -9,6 +9,14 @@ use svgtidy::optimize_with_options;
 use svgtidy::pipeline::OptimizeOptions;
 
 fuzz_target!(|input: &str| {
+    // `:d` is not a valid name with namespaces, but roxmltree takes it for `d`.
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if (c.is_whitespace() || c == '<') && chars.peek() == Some(&':') {
+            return;
+        }
+    }
+
     let options = OptimizeOptions::default();
     let Ok(output) = optimize_with_options(input, &options) else {
         return;

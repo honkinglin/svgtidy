@@ -5,7 +5,7 @@
     "Kyrie Lin"
   ],
   "description": "High-performance SVG optimizer written in Rust",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -16,7 +16,12 @@
     "svgtidy.js",
     "svgtidy_bg.js",
     "svgtidy.d.ts",
-    "node/"
+    "node/",
+    "data-url.js",
+    "rollup.js",
+    "rollup.d.ts",
+    "esbuild.js",
+    "esbuild.d.ts"
   ],
   "main": "svgtidy.js",
   "types": "svgtidy.d.ts",
@@ -35,6 +40,14 @@
       "types": "./svgtidy.d.ts",
       "node": "./node/svgtidy.js",
       "default": "./svgtidy.js"
+    },
+    "./rollup": {
+      "types": "./rollup.d.ts",
+      "default": "./rollup.js"
+    },
+    "./esbuild": {
+      "types": "./esbuild.d.ts",
+      "default": "./esbuild.js"
     },
     "./package.json": "./package.json"
   }
