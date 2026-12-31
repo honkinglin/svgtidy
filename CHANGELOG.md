@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+### Fixed
+
+- `pretty` output added line breaks inside of `<text>`, which show up as spaces
+  ([#9](https://github.com/honkinglin/svgtidy/issues/9)).
+
 ## 0.3.0
 
 The Vite plugin and the webpack loader are released as 0.4.0 with this version.

@@ -15,8 +15,9 @@ use rayon::prelude::*;
 use resvg::{tiny_skia, usvg};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use svgtidy::optimize_with_options;
 use svgtidy::pipeline::{plugin_descriptors, OptimizeOptions};
+use svgtidy::printer::print_pretty;
+use svgtidy::{optimize_to_document, optimize_with_options};
 
 /// The longer side of the rendered images, in pixels.
 const RENDER_SIZE: f32 = 256.0;
@@ -134,6 +135,15 @@ fn check(path: &Path, fonts: &usvg::FontdbResolver) -> Result<Outcome, String> {
         }
         if different > MAX_DIFFERENT {
             return Err(format!("{:.3}% of the pixels changed", different * 100.0));
+        }
+        // Indentation must not show up in text.
+        if output.contains("<text") {
+            let doc = optimize_to_document(&input, svgtidy_options)?;
+            let pretty = usvg::Tree::from_str(&print_pretty(&doc), &options, &resolvers)
+                .map_err(|error| format!("the pretty output is not a valid SVG: {error}"))?;
+            if different_pixels(&render(&after, 1), &render(&pretty, 1)) > 0.0 {
+                return Err("the pretty output looks different".into());
+            }
         }
         if optimize(&output)? != output {
             return Err("optimizing twice gives a different result".into());

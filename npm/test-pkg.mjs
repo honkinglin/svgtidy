@@ -58,6 +58,8 @@ try {
     assert.equal(optimize(svg, { pretty: false }), output);
     const pretty = optimize(svg, { pretty: true });
     assert.match(pretty, /\n +<path/);
+    const text = '<text>ab<tspan>cd</tspan>ef</text>';
+    assert.ok(optimize(`<svg>${text}</svg>`, { pretty: true }).includes(text));
     assert.throws(() => optimize(svg, { pretty: 'yes' }), /pretty must be a boolean/);
 
     const invalid = '<svg><g></svg>';
