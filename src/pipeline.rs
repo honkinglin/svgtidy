@@ -4,12 +4,15 @@ use crate::plugins::{
     CollapseGroups, ConvertColors, ConvertEllipseToCircle, ConvertOneStopGradients,
     ConvertPathData, ConvertShapeToPath, ConvertStyleToAttrs, ConvertTransform, InlineStyles,
     MergePaths, MergeStyles, MinifyStyles, MoveElemsAttrsToGroup, MoveGroupAttrsToElems, Plugin,
-    RemoveComments, RemoveDesc, RemoveDimensions, RemoveDoctype, RemoveEditorsNSData,
-    RemoveEmptyAttrs, RemoveEmptyContainers, RemoveEmptyText, RemoveHiddenElems, RemoveMetadata,
-    RemoveNonInheritableGroupAttrs, RemoveRasterImages, RemoveScriptElement, RemoveStyleElement,
-    RemoveTitle, RemoveUnknownsAndDefaults, RemoveUnusedNS, RemoveUselessDefs,
-    RemoveUselessStrokeAndFill, RemoveXMLProcInst, SortAttrs, SortDefsChildren,
+    PluginParams, RemoveComments, RemoveDeprecatedAttrs, RemoveDesc, RemoveDimensions,
+    RemoveDoctype, RemoveEditorsNSData, RemoveEmptyAttrs, RemoveEmptyContainers, RemoveEmptyText,
+    RemoveHiddenElems, RemoveMetadata, RemoveNonInheritableGroupAttrs, RemoveOffCanvasPaths,
+    RemoveRasterImages, RemoveScriptElement, RemoveStyleElement, RemoveTitle,
+    RemoveUnknownsAndDefaults, RemoveUnusedNS, RemoveUselessDefs, RemoveUselessStrokeAndFill,
+    RemoveViewBox, RemoveXMLNS, RemoveXMLProcInst, RemoveXlink, ReusePaths, SortAttrs,
+    SortDefsChildren,
 };
+use crate::printer;
 use crate::tree::Document;
 use std::collections::HashSet;
 
@@ -18,6 +21,7 @@ pub struct OptimizeOptions {
     pub precision: usize,
     pub enable: HashSet<String>,
     pub disable: HashSet<String>,
+    pub params: PluginParams,
 }
 
 impl Default for OptimizeOptions {
@@ -26,6 +30,7 @@ impl Default for OptimizeOptions {
             precision: 3,
             enable: HashSet::new(),
             disable: HashSet::new(),
+            params: PluginParams::default(),
         }
     }
 }
@@ -101,6 +106,23 @@ const PLUGIN_DESCRIPTORS: &[PluginDescriptor] = &[
     },
     PluginDescriptor {
         name: "cleanupEnableBackground",
+        enabled_by_default: true,
+    },
+    // The next ones are opt-in: they need SVG 2, HTML around the image or a fixed size.
+    PluginDescriptor {
+        name: "removeXlink",
+        enabled_by_default: false,
+    },
+    PluginDescriptor {
+        name: "removeViewBox",
+        enabled_by_default: false,
+    },
+    PluginDescriptor {
+        name: "removeXMLNS",
+        enabled_by_default: false,
+    },
+    PluginDescriptor {
+        name: "removeDeprecatedAttrs",
         enabled_by_default: true,
     },
     PluginDescriptor {
@@ -188,11 +210,19 @@ const PLUGIN_DESCRIPTORS: &[PluginDescriptor] = &[
         enabled_by_default: true,
     },
     PluginDescriptor {
+        name: "reusePaths",
+        enabled_by_default: false,
+    },
+    PluginDescriptor {
+        name: "mergePaths",
+        enabled_by_default: true,
+    },
+    PluginDescriptor {
         name: "convertPathData",
         enabled_by_default: true,
     },
     PluginDescriptor {
-        name: "mergePaths",
+        name: "removeOffCanvasPaths",
         enabled_by_default: false,
     },
     PluginDescriptor {
@@ -213,7 +243,35 @@ pub fn plugin_descriptors() -> &'static [PluginDescriptor] {
     PLUGIN_DESCRIPTORS
 }
 
+/// Runs all plugins, again and again until the output does not get shorter anymore: what one plugin
+/// does can make room for one that ran before it.
 pub fn apply_default_pipeline(doc: &mut Document, options: &OptimizeOptions) {
+    options.params.apply_before(doc);
+    run_until_stable(doc, options);
+    options.params.apply_after(doc);
+}
+
+fn run_until_stable(doc: &mut Document, options: &OptimizeOptions) {
+    run_plugins(doc, options);
+    let mut length = printer::print(doc).len();
+    for _ in 1..MAX_PASSES {
+        let before = doc.root.clone();
+        run_plugins(doc, options);
+        if doc.root == before {
+            break;
+        }
+        let new_length = printer::print(doc).len();
+        if new_length > length {
+            doc.root = before;
+            break;
+        }
+        length = new_length;
+    }
+}
+
+const MAX_PASSES: usize = 10;
+
+fn run_plugins(doc: &mut Document, options: &OptimizeOptions) {
     let features = document_features(doc);
     let plugins = resolve_plugins(options, &features);
     let (first, last) = GROUP_PLUGINS;
@@ -334,6 +392,7 @@ fn should_run_plugin(name: &str, features: &DocumentFeatures) -> bool {
             | "removeEmptyContainers"
             | "convertOneStopGradients"
             | "mergePaths"
+            | "removeOffCanvasPaths"
             | "sortDefsChildren"
     );
     if changes_positions && features.selects_by_position {
@@ -386,6 +445,12 @@ fn build_plugin(name: &str, precision: usize) -> Box<dyn Plugin> {
         "cleanupAttrs" => Box::new(CleanupAttrs),
         "removeUselessStrokeAndFill" => Box::new(RemoveUselessStrokeAndFill),
         "cleanupEnableBackground" => Box::new(CleanupEnableBackground),
+        "removeDeprecatedAttrs" => Box::new(RemoveDeprecatedAttrs),
+        "removeXlink" => Box::new(RemoveXlink),
+        "removeViewBox" => Box::new(RemoveViewBox),
+        "removeXMLNS" => Box::new(RemoveXMLNS),
+        "removeOffCanvasPaths" => Box::new(RemoveOffCanvasPaths),
+        "reusePaths" => Box::new(ReusePaths),
         "removeDimensions" => Box::new(RemoveDimensions),
         "moveGroupAttrsToElems" => Box::new(MoveGroupAttrsToElems),
         "moveElemsAttrsToGroup" => Box::new(MoveElemsAttrsToGroup),
@@ -436,7 +501,6 @@ fn build_plugin(name: &str, precision: usize) -> Box<dyn Plugin> {
 mod tests {
     use super::*;
     use crate::parser;
-    use crate::printer;
 
     #[test]
     fn test_unknown_plugin_names() {
@@ -452,13 +516,13 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_paths_disabled_by_default() {
+    fn test_merge_paths_enabled_by_default() {
         let descriptor = plugin_descriptors()
             .iter()
             .find(|descriptor| descriptor.name == "mergePaths")
             .unwrap();
 
-        assert!(!descriptor.enabled_by_default);
+        assert!(descriptor.enabled_by_default);
     }
 
     #[test]

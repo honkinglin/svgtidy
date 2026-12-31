@@ -1,4 +1,6 @@
 pub mod parser;
+mod path;
+mod path_simplify;
 pub mod pipeline;
 pub mod plugins;
 pub mod printer;
@@ -6,6 +8,7 @@ pub mod tree;
 pub mod visitor;
 
 use crate::pipeline::{apply_default_pipeline, unknown_plugin_names, OptimizeOptions};
+use crate::plugins::PluginParams;
 use crate::tree::Document;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -36,10 +39,23 @@ const TS_OPTIMIZE: &'static str = r#"
 export interface OptimizeOptions {
   /** Numeric precision (number of decimal places). Defaults to 3. */
   precision?: number;
-  /** Plugins to turn on, including ones that are off by default (e.g. "mergePaths"). */
+  /** Plugins to turn on that are off by default (e.g. "removeDimensions"). */
   enable?: string[];
   /** Plugins to turn off (e.g. "removeTitle"). */
   disable?: string[];
+  /** Put this in front of all ids and class names, to inline several SVGs in one page. */
+  prefixIds?: string;
+  /**
+   * Attributes to remove, as `attribute` or `element:attribute`. `*` stands for any characters,
+   * as in `data-*`.
+   */
+  removeAttrs?: string[];
+  /** Remove elements with one of these ids or classes. */
+  removeElementsByAttr?: { id?: string[]; class?: string[] };
+  /** Attributes to add to the root element, unless it has them already. */
+  addAttributesToSVGElement?: Record<string, string>;
+  /** Classes to add to the root element. */
+  addClassesToSVGElement?: string[];
   /** Indent the output instead of writing it on one line. Defaults to false. */
   pretty?: boolean;
   /**
@@ -77,7 +93,18 @@ struct JsOptions {
     strict: bool,
 }
 
-const JS_OPTION_NAMES: [&str; 5] = ["precision", "enable", "disable", "pretty", "strict"];
+const JS_OPTION_NAMES: [&str; 10] = [
+    "precision",
+    "enable",
+    "disable",
+    "prefixIds",
+    "removeAttrs",
+    "removeElementsByAttr",
+    "addAttributesToSVGElement",
+    "addClassesToSVGElement",
+    "pretty",
+    "strict",
+];
 
 fn options_from_js(value: &JsValue) -> Result<JsOptions, String> {
     let mut js_options = JsOptions::default();
@@ -112,6 +139,10 @@ fn options_from_js(value: &JsValue) -> Result<JsOptions, String> {
     options.enable = string_list(value, "enable")?.into_iter().collect();
     options.disable = string_list(value, "disable")?.into_iter().collect();
 
+    options.params = params_from_js(value)?;
+    let checked = options.params.validate();
+    checked.map_err(|error| format!("svgtidy: options.{error}"))?;
+
     let unknown = unknown_plugin_names(options);
     if !unknown.is_empty() {
         return Err(format!(
@@ -120,6 +151,57 @@ fn options_from_js(value: &JsValue) -> Result<JsOptions, String> {
         ));
     }
     Ok(js_options)
+}
+
+fn params_from_js(value: &JsValue) -> Result<PluginParams, String> {
+    let mut params = PluginParams {
+        remove_attrs: string_list(value, "removeAttrs")?,
+        add_classes: string_list(value, "addClassesToSVGElement")?,
+        ..Default::default()
+    };
+
+    let prefix = get_property(value, "prefixIds")?;
+    if !prefix.is_undefined() && !prefix.is_null() {
+        let prefix = prefix.as_string();
+        params.prefix_ids = Some(prefix.ok_or("svgtidy: options.prefixIds must be a string")?);
+    }
+
+    if let Some(remove) = object(value, "removeElementsByAttr")? {
+        for name in js_sys::Object::keys(&remove).iter() {
+            let name = name.as_string().unwrap_or_default();
+            if name != "id" && name != "class" {
+                return Err(format!(
+                    "svgtidy: options.removeElementsByAttr only supports id and class, not {name}"
+                ));
+            }
+        }
+        params.remove_ids = string_list(&remove, "id")?;
+        params.remove_classes = string_list(&remove, "class")?;
+    }
+
+    if let Some(attributes) = object(value, "addAttributesToSVGElement")? {
+        for name in js_sys::Object::keys(&attributes).iter() {
+            let name = name.as_string().unwrap_or_default();
+            let value = get_property(&attributes, &name)?
+                .as_string()
+                .ok_or_else(|| {
+                    format!("svgtidy: options.addAttributesToSVGElement.{name} must be a string")
+                })?;
+            params.add_attributes.push((name, value));
+        }
+    }
+    Ok(params)
+}
+
+fn object(value: &JsValue, key: &str) -> Result<Option<js_sys::Object>, String> {
+    let property = get_property(value, key)?;
+    if property.is_undefined() || property.is_null() {
+        return Ok(None);
+    }
+    let object = property.dyn_into::<js_sys::Object>();
+    object
+        .map(Some)
+        .map_err(|_| format!("svgtidy: options.{key} must be an object"))
 }
 
 fn boolean(value: &JsValue, key: &str) -> Result<bool, String> {

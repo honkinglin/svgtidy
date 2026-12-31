@@ -4,10 +4,23 @@
 export interface OptimizeOptions {
     /** Numeric precision (number of decimal places). Defaults to 3. */
     precision?: number;
-    /** Plugins to turn on, including ones that are off by default (e.g. "mergePaths"). */
+    /** Plugins to turn on that are off by default (e.g. "removeDimensions"). */
     enable?: string[];
     /** Plugins to turn off (e.g. "removeTitle"). */
     disable?: string[];
+    /** Put this in front of all ids and class names, to inline several SVGs in one page. */
+    prefixIds?: string;
+    /**
+     * Attributes to remove, as `attribute` or `element:attribute`. `*` stands for any characters,
+     * as in `data-*`.
+     */
+    removeAttrs?: string[];
+    /** Remove elements with one of these ids or classes. */
+    removeElementsByAttr?: { id?: string[]; class?: string[] };
+    /** Attributes to add to the root element, unless it has them already. */
+    addAttributesToSVGElement?: Record<string, string>;
+    /** Classes to add to the root element. */
+    addClassesToSVGElement?: string[];
     /** Indent the output instead of writing it on one line. Defaults to false. */
     pretty?: boolean;
     /**

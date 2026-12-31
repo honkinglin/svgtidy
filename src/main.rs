@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use svgtidy::optimize_to_document;
 use svgtidy::pipeline::{unknown_plugin_names, OptimizeOptions};
+use svgtidy::plugins::PluginParams;
 use svgtidy::printer;
 use walkdir::WalkDir;
 
@@ -30,9 +31,59 @@ struct Args {
     #[arg(long, value_delimiter = ',')]
     disable: Vec<String>,
 
+    /// Put this in front of all ids and class names (prefixIds)
+    #[arg(long, value_name = "PREFIX")]
+    prefix_ids: Option<String>,
+
+    /// Remove attributes, as `attribute` or `element:attribute` with `*` as a wildcard
+    /// (comma-separated list, removeAttrs)
+    #[arg(long, value_delimiter = ',', value_name = "PATTERN")]
+    remove_attrs: Vec<String>,
+
+    /// Remove elements by `#id` or `.class` (comma-separated list, removeElementsByAttr)
+    #[arg(long, value_delimiter = ',', value_name = "SELECTOR")]
+    remove_elements: Vec<String>,
+
+    /// Add an attribute to the root element, can be repeated (addAttributesToSVGElement)
+    #[arg(long, value_name = "NAME=VALUE")]
+    add_attribute: Vec<String>,
+
+    /// Add classes to the root element (comma-separated list, addClassesToSVGElement)
+    #[arg(long, value_delimiter = ',', value_name = "CLASS")]
+    add_class: Vec<String>,
+
     /// Pretty print output (disable minification)
     #[arg(long)]
     pretty: bool,
+}
+
+fn build_params(args: &Args) -> Result<PluginParams, String> {
+    let mut params = PluginParams {
+        prefix_ids: args.prefix_ids.clone(),
+        remove_attrs: args.remove_attrs.clone(),
+        add_classes: args.add_class.clone(),
+        ..Default::default()
+    };
+    for selector in &args.remove_elements {
+        if let Some(id) = selector.strip_prefix('#') {
+            params.remove_ids.push(id.to_string());
+        } else if let Some(class) = selector.strip_prefix('.') {
+            params.remove_classes.push(class.to_string());
+        } else {
+            return Err(format!(
+                "--remove-elements needs #id or .class, not {selector:?}"
+            ));
+        }
+    }
+    for attribute in &args.add_attribute {
+        let (name, value) = attribute
+            .split_once('=')
+            .ok_or_else(|| format!("--add-attribute needs NAME=VALUE, not {attribute:?}"))?;
+        let attribute = (name.to_string(), value.to_string());
+        params.add_attributes.push(attribute);
+    }
+    params.validate()?;
+    Ok(params)
 }
 
 fn build_options(args: &Args) -> Result<OptimizeOptions, String> {
@@ -40,6 +91,7 @@ fn build_options(args: &Args) -> Result<OptimizeOptions, String> {
         precision: args.precision as usize,
         enable: args.enable.iter().cloned().collect(),
         disable: args.disable.iter().cloned().collect(),
+        params: build_params(args)?,
     };
 
     let unknown = unknown_plugin_names(&options);

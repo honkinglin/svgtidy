@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.0
+
+The Vite plugin and the webpack loader are released as 0.4.0 with this version.
+
+Smaller output. Compared with SVGO 4 on about 300 files of each icon set: Tabler 6% smaller,
+OpenMoji 3%, Twemoji 2%, Simple Icons 2%, Devicon 1%, Material Symbols the same, Lucide 2% larger.
+
+### Added
+
+- Plugins that are off by default: `removeViewBox`, `removeXMLNS`, `removeXlink`,
+  `removeOffCanvasPaths` and `reusePaths`.
+- Plugins with parameters: `prefixIds`, `removeAttrs`, `removeElementsByAttr`,
+  `addAttributesToSVGElement` and `addClassesToSVGElement`, as JavaScript options and as
+  `--prefix-ids`, `--remove-attrs`, `--remove-elements`, `--add-attribute` and `--add-class`.
+- `removeDeprecatedAttrs` (on by default) removes `version`, `baseProfile` and similar attributes
+  of the root element.
+
+### Changed
+
+- `mergePaths` is on by default. It now merges paths with any attributes they share, but only if
+  they do not overlap, or if all they have is a stroke that is known to be opaque.
+- `convertPathData`:
+  - applies `transform` to the coordinates where that is shorter and looks the same;
+  - turns curves into arcs, quadratic curves and lines, and uses `s` and `t`;
+  - drops commands that draw nothing, and rounds radii as far as that is not visible;
+  - only delicate arcs get more decimals, not the whole path;
+  - leaves paths alone that are animated.
+- `collapseGroups` moves the attributes of a group to its only child.
+- The plugins run again until the output stops getting smaller. This takes about twice as long.
+- Rust: `OptimizeOptions` has a new field `params`.
+
+### Fixed
+
+- `cleanupIds`: an id that looks like a color (`fad`) was renamed in `fill="#fad"` too.
+- `convertStyleToAttrs`: with a stylesheet in the file, attributes lost against its rules.
+
 ## 0.2.1
 
 The Vite plugin and the webpack loader are released as 0.3.0 with this version. Their 0.2.0 still

@@ -24,17 +24,67 @@ pub fn round_to(n: f64, precision: usize) -> f64 {
 /// Formats a number for SVG output: rounds to `precision`, prints `-0` as `0`, and drops
 /// the leading zero of fractions (`0.5` → `.5`) when `strip_leading_zero` is set.
 pub fn format_number(n: f64, precision: usize, strip_leading_zero: bool) -> String {
-    // `+ 0.0` turns negative zero into positive zero.
-    let s = (round_to(n, precision) + 0.0).to_string();
-    if strip_leading_zero {
-        if let Some(rest) = s.strip_prefix("0.") {
-            return format!(".{}", rest);
-        }
-        if let Some(rest) = s.strip_prefix("-0.") {
-            return format!("-.{}", rest);
+    let mut out = String::new();
+    push_number(&mut out, n, precision, strip_leading_zero);
+    out
+}
+
+/// Like `format_number`, at the end of `out`.
+pub fn push_number(out: &mut String, n: f64, precision: usize, strip_leading_zero: bool) {
+    if precision <= 9 {
+        // Formatting the digits as an integer is several times faster than formatting a float.
+        let scaled = (n * 10f64.powi(precision as i32)).round();
+        if scaled.abs() < 1e15 {
+            return push_decimal(out, scaled as i64, precision, strip_leading_zero);
         }
     }
-    s
+    // `+ 0.0` turns negative zero into positive zero.
+    let s = (round_to(n, precision) + 0.0).to_string();
+    match (s.strip_prefix("0."), s.strip_prefix("-0.")) {
+        (Some(rest), _) if strip_leading_zero => out.extend([".", rest]),
+        (_, Some(rest)) if strip_leading_zero => out.extend(["-.", rest]),
+        _ => out.push_str(&s),
+    }
+}
+
+/// Writes `scaled` / 10^`decimals`.
+fn push_decimal(out: &mut String, scaled: i64, mut decimals: usize, strip_leading_zero: bool) {
+    if scaled == 0 {
+        out.push('0');
+        return;
+    }
+    let mut rest = scaled.unsigned_abs();
+    while decimals > 0 && rest % 10 == 0 {
+        rest /= 10;
+        decimals -= 1;
+    }
+    // From the last digit to the first; there are at most 16.
+    let mut buffer = [0u8; 24];
+    let mut start = buffer.len();
+    let mut put = |byte: u8| {
+        start -= 1;
+        buffer[start] = byte;
+    };
+    let has_fraction = decimals > 0;
+    while decimals > 0 {
+        put(b'0' + (rest % 10) as u8);
+        rest /= 10;
+        decimals -= 1;
+    }
+    if has_fraction {
+        put(b'.');
+    }
+    if rest == 0 && !strip_leading_zero {
+        put(b'0');
+    }
+    while rest > 0 {
+        put(b'0' + (rest % 10) as u8);
+        rest /= 10;
+    }
+    if scaled < 0 {
+        put(b'-');
+    }
+    out.extend(buffer[start..].iter().map(|&byte| byte as char));
 }
 
 /// Reads the numbers in path data and transform lists, which may follow each other without a
@@ -384,6 +434,57 @@ pub fn selectors_depend_on_structure(selectors: &str) -> bool {
     selectors.contains(['>', '+', '~', ':', '['])
 }
 
+/// Presentation attributes that children inherit.
+pub fn is_inheritable(name: &str) -> bool {
+    matches!(
+        name,
+        "clip-rule"
+            | "color"
+            | "color-interpolation"
+            | "color-interpolation-filters"
+            | "color-profile"
+            | "color-rendering"
+            | "cursor"
+            | "direction"
+            | "fill"
+            | "fill-opacity"
+            | "fill-rule"
+            | "font"
+            | "font-family"
+            | "font-size"
+            | "font-size-adjust"
+            | "font-stretch"
+            | "font-style"
+            | "font-variant"
+            | "font-weight"
+            | "glyph-orientation-horizontal"
+            | "glyph-orientation-vertical"
+            | "image-rendering"
+            | "kerning"
+            | "letter-spacing"
+            | "marker"
+            | "marker-end"
+            | "marker-mid"
+            | "marker-start"
+            | "pointer-events"
+            | "shape-rendering"
+            | "stroke"
+            | "stroke-dasharray"
+            | "stroke-dashoffset"
+            | "stroke-linecap"
+            | "stroke-linejoin"
+            | "stroke-miterlimit"
+            | "stroke-opacity"
+            | "stroke-width"
+            | "text-anchor"
+            | "text-rendering"
+            | "visibility"
+            | "white-space"
+            | "word-spacing"
+            | "writing-mode"
+    )
+}
+
 /// True if the element is animated, either by a child animation element or by one that
 /// targets its id.
 pub fn is_animated(elem: &Element, animated_ids: &HashSet<String>) -> bool {
@@ -406,6 +507,26 @@ mod tests {
         assert_eq!(format_number(1.23456, 3, true), "1.235");
         assert_eq!(format_number(-0.0001, 3, true), "0");
         assert_eq!(format_number(-0.0, 3, true), "0");
+    }
+
+    #[test]
+    fn test_format_number_agrees_with_float_formatting() {
+        let mut seed = 1u64;
+        for i in 0..200_000 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let size = [1.0, 100.0, 1e5, 1e-3][i % 4];
+            let n = (seed as f64 / u64::MAX as f64 - 0.5) * size;
+            let p = i % 10;
+            let expected = (round_to(n, p) + 0.0).to_string();
+            assert_eq!(
+                format_number(n, p, false),
+                expected,
+                "{n} with {p} decimals"
+            );
+        }
+        assert_eq!(format_number(1200.0, 3, true), "1200");
     }
 
     #[test]

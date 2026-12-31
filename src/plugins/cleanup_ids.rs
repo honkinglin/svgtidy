@@ -74,7 +74,7 @@ fn build_rename_map(
     let mut map = HashMap::new();
     let mut next = 0;
     for id in ordered {
-        if external_ids.contains(&id) {
+        if external_ids.contains(&id) || looks_like_color(&id) {
             continue;
         }
         // Never hand out a name that already exists in the document: an id that is kept as
@@ -90,6 +90,11 @@ fn build_rename_map(
         }
     }
     map
+}
+
+/// `fill="#fad"` would be renamed together with an id `fad`.
+fn looks_like_color(id: &str) -> bool {
+    matches!(id.len(), 3 | 4 | 6 | 8) && id.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 fn collect_used_ids_in_order(nodes: &[Node], used_ids: &HashSet<String>, out: &mut Vec<String>) {

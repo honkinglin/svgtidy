@@ -72,13 +72,13 @@ fn process_transforms(
 // [ b d f ]
 // [ 0 0 1 ]
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Matrix {
-    a: f64,
-    b: f64,
-    c: f64,
-    d: f64,
-    e: f64,
-    f: f64,
+pub(crate) struct Matrix {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
 }
 
 impl Matrix {
@@ -273,13 +273,20 @@ fn format_num(n: f64, p: usize) -> String {
 
 /// How much a transform list magnifies at most; 1 if it is invalid and has no effect.
 pub(crate) fn transform_scale(transform: &str) -> f64 {
-    let Some(matrices) = parse_transform(transform) else {
+    let Some(m) = transform_matrix(transform) else {
         return 1.0;
     };
-    let m = matrices
-        .iter()
-        .fold(Matrix::identity(), |combined, m| combined.multiply(m));
     m.a.hypot(m.b).max(m.c.hypot(m.d))
+}
+
+/// A transform list as one matrix, or `None` if it has a syntax error.
+pub(crate) fn transform_matrix(transform: &str) -> Option<Matrix> {
+    let matrices = parse_transform(transform)?;
+    Some(
+        matrices
+            .iter()
+            .fold(Matrix::identity(), |combined, m| combined.multiply(m)),
+    )
 }
 
 /// Parses a transform list, or returns `None` if it has a syntax error.

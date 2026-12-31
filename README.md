@@ -44,9 +44,21 @@ console.log(optimized);
 optimize(svg, {
   precision: 2,                // decimal places (default: 3)
   disable: ['removeTitle'],    // turn plugins off
-  enable: ['mergePaths'],      // turn on plugins that are off by default
+  enable: ['removeXMLNS'],     // turn on plugins that are off by default
   pretty: true,                // indent the output
   strict: true,                // throw if the SVG is not valid XML
+});
+```
+
+Some plugins take parameters, and run when these are set:
+
+```javascript
+optimize(svg, {
+  prefixIds: 'home-',                               // for several SVGs in one page
+  removeAttrs: ['data-*', 'path:fill'],             // attribute or element:attribute
+  removeElementsByAttr: { id: ['bg'], class: ['guide'] },
+  addAttributesToSVGElement: { 'aria-hidden': 'true' },
+  addClassesToSVGElement: ['icon'],
 });
 ```
 
@@ -144,6 +156,11 @@ Options:
   -p, --precision <PRECISION>  Set numeric precision [default: 3]
       --enable <ENABLE>    Enable specific plugins (comma-separated)
       --disable <DISABLE>  Disable specific plugins (comma-separated)
+      --prefix-ids <PREFIX>         Put this in front of all ids and class names
+      --remove-attrs <PATTERN>      Remove attributes, e.g. "data-*,path:fill" (comma-separated)
+      --remove-elements <SELECTOR>  Remove elements by #id or .class (comma-separated)
+      --add-attribute <NAME=VALUE>  Add an attribute to the root element (repeatable)
+      --add-class <CLASS>           Add classes to the root element (comma-separated)
       --pretty             Pretty print output
   -h, --help               Print help
 ```
@@ -165,22 +182,36 @@ Options:
 | `mergeStyles` | Merges adjacent compatible `<style>` elements. |
 | `inlineStyles` | Inlines simple unique stylesheet rules into `style` attributes. |
 | `minifyStyles` | Minifies safely parseable CSS in `<style>` and `style` attributes. |
-| `mergePaths` | Conservatively merges adjacent simple paths when explicitly enabled. |
+| `mergePaths` | Merges adjacent paths with the same attributes, if they do not overlap or only have an opaque stroke. |
 | `convertShapeToPath` | Converts selected basic shapes (rect, line, poly*) to path. |
-| `convertPathData` | Optimizes path commands (relative, precision). |
+| `convertPathData` | Writes path data in its shortest form: relative commands, precision, shorthands, arcs instead of curves, transforms applied to the coordinates. |
 | `convertTransform` | Collapses multiple transforms into one. |
 | `removeNonInheritableGroupAttrs` | Removes non-inheritable presentation attributes from `<g>`. |
 | `cleanupEnableBackground` | Removes or simplifies deprecated `enable-background` when safe. |
 | `removeHiddenElems` | Removes hidden elements (`display="none"`). |
 | `removeEmptyText` | Removes empty text nodes. |
 | `convertColors` | Converts colors (rgb to hex, etc.). |
-| `collapseGroups` | Removes redundant `<g>` tags. |
+| `collapseGroups` | Removes redundant `<g>` tags, moving their attributes to an only child. |
+| `removeDeprecatedAttrs` | Removes `version`, `baseProfile` and the like from the root element. |
 | `moveGroupAttrsToElems`| Moves attributes from groups to elements. |
 | `moveElemsAttrsToGroup`| Moves common attributes from elements to groups. |
 
 *(And more...)*
 
-These are off by default, because they can change how an image looks or behaves; turn them on with `--enable`: `removeDimensions` (drops `width`/`height` when there is a `viewBox`, so the image fills its container), `removeRasterImages`, `mergePaths`.
+All of them run again until the output stops getting smaller.
+
+These are off by default, because they can change how an image looks or behaves; turn them on with `--enable`:
+
+| Plugin Name | Description |
+| :--- | :--- |
+| `removeDimensions` | Drops `width`/`height` when there is a `viewBox`, so the image fills its container. |
+| `removeViewBox` | Drops a `viewBox` that is the same as `width` and `height`; the image can't be resized with CSS then. |
+| `removeXMLNS` | Drops `xmlns`, for SVG that is inlined in HTML. |
+| `removeXlink` | Replaces `xlink:href` with `href` (needs SVG 2 support). |
+| `removeOffCanvasPaths` | Removes paths outside of the `viewBox`. |
+| `reusePaths` | Replaces repeated paths with `<use>`. |
+| `convertStyleToAttrs` | Converts `style` to presentation attributes. |
+| `removeRasterImages`, `removeStyleElement` | Remove embedded images and stylesheets. |
 
 ## 📊 Benchmarks
 

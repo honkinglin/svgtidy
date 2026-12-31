@@ -1,8 +1,9 @@
 use crate::plugins::util::{
-    animated_ids, selectors_depend_on_names, selectors_depend_on_structure, stylesheet_selectors,
+    animated_ids, has_element, is_animated, is_inheritable, selectors_depend_on_names,
+    selectors_depend_on_structure, stylesheet_selectors,
 };
 use crate::plugins::Plugin;
-use crate::tree::{Document, Node};
+use crate::tree::{Document, Element, Node};
 use std::collections::HashSet;
 
 pub struct CollapseGroups;
@@ -19,6 +20,7 @@ impl Plugin for CollapseGroups {
             animated: animated_ids(&doc.root),
             clip_path_uses: clip_path_has_use(&doc.root, false),
             id_selectors: selectors.contains('#'),
+            has_stylesheet: has_element(&doc.root, "style"),
         };
         // Pass "svg" as logical parent of roots
         collapse_groups_in_nodes(&mut doc.root, "svg", &context);
@@ -31,6 +33,8 @@ struct Context {
     clip_path_uses: bool,
     /// `#a path` would not match anymore with the id on the path.
     id_selectors: bool,
+    /// A rule could win over an attribute at its new place.
+    has_stylesheet: bool,
 }
 
 fn clip_path_has_use(nodes: &[Node], in_clip_path: bool) -> bool {
@@ -69,6 +73,8 @@ fn collapse_groups_in_nodes(nodes: &mut Vec<Node>, parent_name: &str, context: &
                     child_elem.attributes.insert("id".to_string(), id);
                     new_nodes.push(Node::Element(child_elem));
                 }
+            } else if let Some(child) = merge_into_child(&elem, context) {
+                new_nodes.push(Node::Element(child));
             } else if can_unwrap_group(&elem) {
                 new_nodes.extend(elem.children);
             } else {
@@ -80,6 +86,63 @@ fn collapse_groups_in_nodes(nodes: &mut Vec<Node>, parent_name: &str, context: &
     }
 
     *nodes = new_nodes;
+}
+
+/// The only child of a group with the attributes of the group, if that looks the same.
+fn merge_into_child(group: &Element, context: &Context) -> Option<Element> {
+    if context.has_stylesheet || group.name != "g" || group.attributes.is_empty() {
+        return None;
+    }
+    let mut child = None;
+    for node in &group.children {
+        match node {
+            Node::Element(elem) if child.is_none() => child = Some(elem),
+            Node::Text(text) if text.trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+    let child = child?;
+    let takes_attributes = matches!(
+        child.name.as_str(),
+        "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text"
+    );
+    // With an id the child may be used elsewhere, without the group.
+    if !takes_attributes
+        || child.attributes.contains_key("id")
+        || is_animated(group, &context.animated)
+        || is_animated(child, &context.animated)
+    {
+        return None;
+    }
+
+    // Effects apply to the result of the transform and the effects of the child.
+    let is_effect = |name: &str| matches!(name, "clip-path" | "filter" | "mask" | "opacity");
+    let has_effect = child.attributes.keys().any(|name| {
+        is_effect(name) || matches!(name.as_str(), "transform" | "transform-origin" | "style")
+    });
+    let mut merged = child.clone();
+    for (name, value) in &group.attributes {
+        if is_effect(name) || name == "transform" {
+            if has_effect {
+                return None;
+            }
+            merged.attributes.insert(name.clone(), value.clone());
+        } else if is_inheritable(name) {
+            match child.attributes.get(name) {
+                // These refer to the value of the group.
+                Some(own) if own == "inherit" || name == "color" || name.starts_with("font") => {
+                    return None;
+                }
+                Some(_) => {}
+                None => {
+                    merged.attributes.insert(name.clone(), value.clone());
+                }
+            }
+        } else {
+            return None;
+        }
+    }
+    Some(merged)
 }
 
 fn can_unwrap_group(elem: &crate::tree::Element) -> bool {
@@ -207,5 +270,53 @@ mod tests {
         let mut doc = parser::parse(input).unwrap();
         CollapseGroups.apply(&mut doc);
         assert_eq!(printer::print(&doc), input);
+    }
+
+    fn collapse(content: &str) -> String {
+        let mut doc = parser::parse(&format!("<svg>{content}</svg>")).unwrap();
+        CollapseGroups.apply(&mut doc);
+        let out = printer::print(&doc);
+        out["<svg>".len()..out.len() - "</svg>".len()].to_string()
+    }
+
+    #[test]
+    fn test_moves_attributes_to_an_only_child() {
+        for (input, expected) in [
+            (
+                r#"<g fill="red"><path d="M0 0"/></g>"#,
+                r#"<path d="M0 0" fill="red"/>"#,
+            ),
+            (
+                r#"<g fill="red"><path d="M0 0" fill="blue"/></g>"#,
+                r#"<path d="M0 0" fill="blue"/>"#,
+            ),
+            (
+                r#"<g filter="url(#f)"><g fill="red"><path d="M0 0"/><path d="M1 1"/></g></g>"#,
+                r#"<g fill="red" filter="url(#f)"><path d="M0 0"/><path d="M1 1"/></g>"#,
+            ),
+            (
+                r#"<g opacity=".5" transform="scale(2)"><path d="M0 0"/></g>"#,
+                r#"<path d="M0 0" opacity=".5" transform="scale(2)"/>"#,
+            ),
+        ] {
+            assert_eq!(collapse(input), expected);
+        }
+    }
+
+    #[test]
+    fn test_keeps_groups_whose_attributes_mean_something_else_on_the_child() {
+        for content in [
+            r#"<g opacity=".5"><path d="M0 0" opacity=".5"/></g>"#,
+            r#"<g clip-path="url(#c)"><path d="M0 0" transform="scale(2)"/></g>"#,
+            r#"<g mask="url(#c)"><path d="M0 0" style="clip-path:url(#c)"/></g>"#,
+            r#"<g color="red" fill="currentColor"><path d="M0 0" color="blue"/></g>"#,
+            r#"<g font-size="9"><text font-size="2em">a</text></g>"#,
+            r#"<g fill="red"><path d="M0 0" id="a"/></g>"#,
+            r#"<g fill="red"><path d="M0 0"><set attributeName="fill"/></path></g>"#,
+            r#"<g fill="red" class="a"><path d="M0 0"/></g>"#,
+            r#"<g fill="red"><title>a</title><path d="M0 0"/></g>"#,
+        ] {
+            assert_eq!(collapse(content), content);
+        }
     }
 }

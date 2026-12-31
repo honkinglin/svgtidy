@@ -1,4 +1,4 @@
-use crate::plugins::util::parse_declarations;
+use crate::plugins::util::{has_element, parse_declarations};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 
@@ -6,7 +6,10 @@ pub struct ConvertStyleToAttrs;
 
 impl Plugin for ConvertStyleToAttrs {
     fn apply(&self, doc: &mut Document) {
-        process_style(&mut doc.root);
+        // Rules win over attributes, but not over `style`.
+        if !has_element(&doc.root, "style") {
+            process_style(&mut doc.root);
+        }
     }
 }
 

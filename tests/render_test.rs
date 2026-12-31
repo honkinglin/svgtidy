@@ -7,6 +7,8 @@
 //! SVGTIDY_CORPUS=~/icons cargo test --release --test render_test
 //! ```
 //!
+//! `SVGTIDY_ENABLE` can list plugins to turn on, separated by commas.
+//!
 //! `SVGTIDY_FONTS` can name a directory of fonts; without it, text is not rendered.
 
 use rayon::prelude::*;
@@ -139,14 +141,14 @@ fn check(path: &Path, fonts: &usvg::FontdbResolver) -> Result<Outcome, String> {
         Ok(())
     };
 
-    compare(&OptimizeOptions::default()).map_err(|error| {
+    compare(&base_options()).map_err(|error| {
         // Name the plugins to look at: those without which the file passes.
         let culprits: Vec<&str> = plugin_descriptors()
             .iter()
             .filter(|plugin| plugin.enabled_by_default)
             .map(|plugin| plugin.name)
             .filter(|name| {
-                let mut options = OptimizeOptions::default();
+                let mut options = base_options();
                 options.disable.insert(name.to_string());
                 compare(&options).is_ok()
             })
@@ -188,4 +190,16 @@ fn different_pixels(a: &[[u8; 4]], b: &[[u8; 4]]) -> f64 {
             .any(|(a, b)| a.abs_diff(*b) > CHANNEL_TOLERANCE)
     };
     a.iter().zip(b).filter(is_different).count() as f64 / a.len() as f64
+}
+
+fn base_options() -> OptimizeOptions {
+    let enable = std::env::var("SVGTIDY_ENABLE").unwrap_or_default();
+    OptimizeOptions {
+        enable: enable
+            .split(',')
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect(),
+        ..Default::default()
+    }
 }

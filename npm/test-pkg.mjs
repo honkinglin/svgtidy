@@ -39,6 +39,22 @@ try {
     assert.throws(() => optimize(svg, { disable: ['noSuchPlugin'] }), /noSuchPlugin/);
     assert.throws(() => optimize(svg, { precison: 1 }), /unknown option: precison/);
 
+    // Plugins with parameters.
+    const named = '<svg><g id="logo" class="a" data-x="1"><path d="M0 0h9v9z"/></g><use href="#logo"/><rect class="b" width="9" height="9"/></svg>';
+    const changed = optimize(named, {
+        disable: ['cleanupIds'],
+        prefixIds: 'x-',
+        removeAttrs: ['data-*'],
+        removeElementsByAttr: { class: ['b'] },
+        addAttributesToSVGElement: { role: 'img' },
+        addClassesToSVGElement: ['icon'],
+    });
+    assert.equal(changed, '<svg role="img" class="icon"><g class="x-a" id="x-logo"><path d="M0 0h9v9z"/></g><use href="#x-logo"/></svg>');
+    assert.throws(() => optimize(svg, { prefixIds: 'a b' }), /prefixIds: not a valid prefix/);
+    assert.throws(() => optimize(svg, { prefixIds: 1 }), /prefixIds must be a string/);
+    assert.throws(() => optimize(svg, { removeElementsByAttr: { name: ['a'] } }), /only supports id and class/);
+    assert.throws(() => optimize(svg, { addAttributesToSVGElement: { a: 1 } }), /must be a string/);
+
     assert.equal(optimize(svg, { pretty: false }), output);
     const pretty = optimize(svg, { pretty: true });
     assert.match(pretty, /\n +<path/);

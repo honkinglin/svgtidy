@@ -83,14 +83,14 @@ fn keeps_group_transforms_with_an_origin() {
 #[test]
 fn keeps_enough_decimals_in_matrices() {
     // With .963 instead of .9634 a point at x = 1000 would be off by 0.4.
-    assert_unchanged(r#"<path d="M0 0h9v9z" transform="matrix(.9634 0 0 .9634 -958 -643)"/>"#);
+    assert_unchanged(r#"<text transform="matrix(.9634 0 0 .9634 -958 -643)">a</text>"#);
 }
 
 #[test]
 fn keeps_transform_lists_without_separators() {
     assert_eq!(
-        optimize_content(r#"<path d="M0 0h9v9z" transform="translate(10-5)"/>"#),
-        r#"<path d="M0 0h9v9z" transform="translate(10-5)"/>"#
+        optimize_content(r#"<text transform="translate(10-5)">a</text>"#),
+        r#"<text transform="translate(10-5)">a</text>"#
     );
 }
 
@@ -237,8 +237,8 @@ fn keeps_small_scale_factors() {
     }
     // What is left of cos(90) is noise, not a small factor.
     assert_eq!(
-        optimize_content(r#"<path d="M0 0h9v9z" transform="scale(2) rotate(90) scale(2)"/>"#),
-        r#"<path d="M0 0h9v9z" transform="matrix(0 4 -4 0 0 0)"/>"#
+        optimize_content(r#"<text transform="scale(2) rotate(90) scale(2)">a</text>"#),
+        r#"<text transform="matrix(0 4 -4 0 0 0)">a</text>"#
     );
 }
 
@@ -283,15 +283,21 @@ fn rounding_errors_do_not_add_up() {
 #[test]
 fn keeps_more_decimals_in_magnified_content() {
     let path = r#"<path d="M.0201.0203.1804.0512.1007.1909z""#;
-    assert_unchanged(&format!(r#"{path} transform="scale(1000)"/>"#));
+    assert_eq!(
+        optimize_content(&format!(r#"{path} transform="scale(1000)"/>"#)),
+        r#"<path d="M20.1 20.3l160.3 30.9-79.7 139.7z"/>"#
+    );
     assert_unchanged(&format!(
         r#"<g transform="scale(1000)">{path}/><circle cx=".1004" cy=".1006" r=".0304"/></g>"#
     ));
     assert_unchanged(&format!(
         r##"<defs>{path} id="a"/></defs><use href="#a" transform="scale(1000)"/>"##
     ));
-    assert_unchanged(
-        r#"<g transform="scale(1000)"><path d="M0 0h9v9z" transform="translate(.0204 .0306)"/><path d="M1 0h9v9z"/></g>"#,
+    assert_eq!(
+        optimize_content(
+            r#"<g transform="scale(1000)"><path d="M0 0h9v9z" transform="translate(.0204 .0306)"/><path d="M1 0h9v9z"/></g>"#,
+        ),
+        r#"<g transform="scale(1000)"><path d="M.0204.0306h9v9z"/><path d="M1 0h9v9z"/></g>"#
     );
     // Nested transforms can cancel each other out.
     let output = optimize_content(
@@ -353,4 +359,95 @@ fn compact_paths_do_not_grow() {
 fn keeps_namespaces_that_look_like_scripts() {
     let svg = r##"<svg xmlns:xlink="javascript:a"><path d="M0 0h9v9z" id="a"/><use xlink:href="#a"/></svg>"##;
     assert_eq!(optimize(svg), svg);
+}
+
+#[track_caller]
+fn assert_with_plugin(plugin: &str, input: &str, expected: &str) {
+    let options = OptimizeOptions {
+        enable: [plugin.to_string()].into(),
+        ..Default::default()
+    };
+    assert_eq!(optimize_with_options(input, &options).unwrap(), expected);
+}
+
+#[test]
+fn opt_in_plugins() {
+    assert_with_plugin(
+        "removeXlink",
+        r##"<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="b" xlink:show="new"><path d="M0 0h9v9z"/></a><use xlink:href="c.svg" href="d.svg"/></svg>"##,
+        r#"<svg><a href="b" target="_blank"><path d="M0 0h9v9z"/></a><use href="d.svg"/></svg>"#,
+    );
+    let path = r#"<path d="M0 0h9v9z"/>"#;
+    for (attributes, expected) in [
+        (
+            r#"height="9px" viewBox="0 0 8 9" width="8""#,
+            r#"height="9" width="8""#,
+        ),
+        (
+            r#"height="9" viewBox="1 0 8 9" width="8""#,
+            r#"height="9" viewBox="1 0 8 9" width="8""#,
+        ),
+        (r#"viewBox="0 0 8 9""#, r#"viewBox="0 0 8 9""#),
+    ] {
+        assert_with_plugin(
+            "removeViewBox",
+            &format!("<svg {attributes}>{path}</svg>"),
+            &format!("<svg {expected}>{path}</svg>"),
+        );
+    }
+    assert_with_plugin(
+        "removeXMLNS",
+        &format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{path}</svg>"#),
+        &format!("<svg>{path}</svg>"),
+    );
+}
+
+#[test]
+fn removes_paths_off_canvas() {
+    let run = |content: &str, expected: &str| {
+        assert_with_plugin(
+            "removeOffCanvasPaths",
+            &format!(r#"<svg viewBox="0 0 20 20">{content}</svg>"#),
+            &format!(r#"<svg viewBox="0 0 20 20">{expected}</svg>"#),
+        );
+    };
+    let inside = r#"<path d="M0 0h9v9z"/>"#;
+    let outside = r#"<path d="M30 0h9v9z" fill="red"/>"#;
+    run(&format!("{inside}{outside}"), inside);
+    for content in [
+        // The arc and the stroke reach into the image.
+        r#"<path d="M25 0a9 9 0 0 0 0 18z" fill="red"/>"#,
+        r#"<path d="M22 0v9" stroke="red" stroke-width="9"/>"#,
+        r#"<g transform="translate(-30)"><path d="M30 0h9v9z" fill="url(#b)"/><path d="M30 9h9v9z" fill="red"/></g>"#,
+    ] {
+        run(&format!("{inside}{content}"), &format!("{inside}{content}"));
+    }
+}
+
+#[test]
+fn reuses_paths() {
+    let path = r#"d="M0 0c1 2 3 5 9 4s2 7 5 8 1 9 4 2z""#;
+    assert_with_plugin(
+        "reusePaths",
+        &format!(
+            r#"<svg><g fill="red"><path {path}/><path d="M50 0h9v9z"/></g><g fill="blue"><path {path}/><path d="M60 0h9v9z"/></g></svg>"#
+        ),
+        &format!(
+            r##"<svg><g fill="red"><path {path} id="a"/><path d="M50 0h9v9z"/></g><g fill="#00f"><use href="#a"/><path d="M60 0h9v9z"/></g></svg>"##
+        ),
+    );
+}
+
+#[test]
+fn renaming_ids_does_not_change_colors() {
+    let output = optimize_content(
+        r##"<linearGradient id="fad"><stop/><stop offset="1" stop-color="red"/></linearGradient><path d="M0 0h9v9z" fill="url(#fad)"/><path d="M9 0h9v9z" fill="#fad"/>"##,
+    );
+    assert!(output.contains(r##"fill="#fad""##), "{output}");
+}
+
+#[test]
+fn style_attributes_win_over_stylesheets() {
+    let input = r#"<svg><style>path{fill:red}</style><path d="M0 0h9v9z" style="fill:#00f"/><path d="M20 0h9v9z"/></svg>"#;
+    assert_with_plugin("convertStyleToAttrs", input, input);
 }

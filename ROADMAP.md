@@ -9,9 +9,10 @@ pixels. On complete icon sets (Tabler, Lucide, Material Symbols, Simple Icons, T
 OpenMoji; about 60,000 files) 5 files differ, each in about 0.03% of the pixels, from rounding
 to 3 decimals.
 
-Size is now the weaker side. Output compared with SVGO's default preset, on the samples in
-`tests/corpus/`: Tabler 2% smaller, Material Symbols 7% larger, Lucide 8% larger, Simple Icons
-16% larger. The causes still have to be analyzed; path data is the likely main one, see P1.
+Output compared with SVGO's default preset, on about 300 files of each set: Tabler 6% smaller,
+OpenMoji 3%, Twemoji 2%, Simple Icons 2%, Devicon 1%, Material Symbols the same, Lucide 2% larger.
+Lucide draws with `stroke="currentColor"`: SVGO merges paths whose strokes overlap, which is visible
+if the page sets a translucent color, so svgtidy does not.
 
 ## P0: Correctness and trust
 
@@ -25,24 +26,17 @@ tokenizer, a check for a stale `pkg/`, and releases driven by `CHANGELOG.md`. Wh
 
 ## P1: Smaller output
 
-Gaps found by comparing with SVGO, largest first:
+Done: transforms applied to path data, paths merged by default, arcs and shorthands in path data,
+attributes of groups moved to an only child, multipass, and the missing SVGO plugins. What is left:
 
-- **Apply transforms to path data** (SVGO's `applyTransforms`): bake a `transform` into the
-  path's coordinates when that is shorter and safe (no strokes affected by non-uniform scale).
-- **Merge paths by default.** `mergePaths` is off; turn it on once it checks, like SVGO, that
-  merged paths do not overlap and share all attributes.
 - **A real CSS engine** for `minifyStyles` and `inlineStyles`, such as
   [`lightningcss`](https://lightningcss.dev): combinators (`.a > .b`), `@media`, specificity
-  and `!important`. Today any stylesheet that is not simple is left untouched.
-- **Better path data**: compact arc flags (`a5 5 0 0110 10`), turn straight curves into lines,
-  drop zero-length segments, turn curves into arcs where shorter (`makeArcs`).
-- **Smarter group collapsing**: move attributes from a single-child group onto the child
-  (e.g. `<g filter><g fill><path/></g></g>`).
-- **Missing SVGO plugins**: `removeDeprecatedAttrs`, `removeOffCanvasPaths`, `reusePaths`,
-  `removeXlink` (`xlink:href` → `href`), `prefixIds`, `removeAttrs`, `removeElementsByAttr`,
-  `addAttributesToSVGElement` / `addClassesToSVGElement`, `removeViewBox`, `removeXMLNS`.
-  Each is a good first issue.
-- **Multipass**: run the pipeline until the output stops shrinking.
+  and `!important`. Today any stylesheet that is not simple is left untouched. To weigh first: how
+  much it adds to the size of the WASM file, for the few files that have such a stylesheet.
+- **Compact arc flags** (`a5 5 0 0110 10`) as an option: shorter, but some older parsers can't
+  read them.
+- **Transforms of groups with several paths** could be applied to each of the paths.
+- **Multipass speed**: a second pass takes as long as the first one, though it rarely finds much.
 
 ## P2: Developer experience
 

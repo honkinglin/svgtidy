@@ -1,3 +1,4 @@
+pub mod paint;
 use crate::tree::Document;
 
 pub trait Plugin {
@@ -23,6 +24,14 @@ pub mod remove_useless_defs;
 
 pub mod convert_path_data;
 pub mod convert_shape_to_path;
+pub mod params;
+pub mod remove_deprecated_attrs;
+pub mod remove_off_canvas_paths;
+pub mod remove_view_box;
+pub mod remove_xlink;
+pub mod remove_xmlns;
+pub mod reuse_paths;
+
 pub mod remove_desc;
 pub mod remove_empty_attrs;
 pub mod remove_title;
@@ -74,6 +83,14 @@ pub use remove_useless_defs::RemoveUselessDefs;
 
 pub use convert_path_data::ConvertPathData;
 pub use convert_shape_to_path::ConvertShapeToPath;
+pub use params::PluginParams;
+pub use remove_deprecated_attrs::RemoveDeprecatedAttrs;
+pub use remove_off_canvas_paths::RemoveOffCanvasPaths;
+pub use remove_view_box::RemoveViewBox;
+pub use remove_xlink::RemoveXlink;
+pub use remove_xmlns::RemoveXMLNS;
+pub use reuse_paths::ReusePaths;
+
 pub use remove_desc::RemoveDesc;
 pub use remove_empty_attrs::RemoveEmptyAttrs;
 pub use remove_title::RemoveTitle;
