@@ -61,16 +61,25 @@ The package works in bundlers, browsers and Node.js (a Node build is picked auto
 
 ### 🦀 CLI (Command Line)
 
-Install the binary tool using Rust's cargo:
+With Node.js there is nothing to install:
 
 ```bash
-# Install from crates.io (Recommended)
-cargo install svgtidy
+npx svgtidy icons/ -o dist/
+```
 
-# Or build from source
-git clone https://github.com/honkinglin/svgtidy.git
-cd svgtidy
-cargo install --path .
+The native program does the same and is faster for many files, as it uses all cores. Get it with
+[Rust](https://www.rust-lang.org/tools/install):
+
+```bash
+cargo install svgtidy
+```
+
+Or download it from the [latest release](https://github.com/honkinglin/svgtidy/releases/latest), for
+Linux, macOS and Windows, on x64 and ARM. For example on a Mac with Apple silicon:
+
+```bash
+curl -L https://github.com/honkinglin/svgtidy/releases/latest/download/svgtidy-aarch64-apple-darwin.tar.gz | tar xz
+./svgtidy-aarch64-apple-darwin/svgtidy --version
 ```
 
 **Usage:**

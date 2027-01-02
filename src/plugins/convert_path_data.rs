@@ -1,3 +1,4 @@
+use crate::math::hypot;
 use crate::path::{arc_shape, parse_path_data, transformed, unit, Command};
 use crate::path_simplify::{write_shortest, Painting};
 use crate::plugins::convert_transform::transform_matrix;
@@ -88,7 +89,7 @@ fn apply_transform(
         return None;
     }
     let m = transform_matrix(transform)?;
-    let (x_scale, y_scale) = (m.a.hypot(m.b), m.c.hypot(m.d));
+    let (x_scale, y_scale) = (hypot(m.a, m.b), hypot(m.c, m.d));
     let scale = (m.a * m.d - m.b * m.c).abs().sqrt();
     if !scale.is_finite() || scale == 0.0 {
         return None;

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `npx svgtidy` runs the command line program without Rust. It has the same options and gives the same
+  output, byte for byte; the Rust program is faster for many files, as it uses all cores.
+- Prebuilt programs for Linux, macOS and Windows in the
+  [GitHub releases](https://github.com/honkinglin/svgtidy/releases).
+
+### Fixed
+
+- The output no longer depends on the platform. Curves and rotations could differ slightly between
+  operating systems, and between the program and the WebAssembly version, so that `--check` in CI failed
+  for files that were optimized elsewhere.
+- Patterns with `./`, such as `./icons/*.svg`, write to the same place as without it, and don't
+  process a file twice.
+
 ## 0.4.3
 
 ### Fixed

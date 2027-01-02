@@ -1,5 +1,6 @@
 //! Path data: parsing, the geometry of its commands, and writing it in its shortest form.
 
+use crate::math::{atan2, hypot, power_of_ten, sin_cos};
 use crate::plugins::convert_transform::Matrix;
 use crate::plugins::util::{push_number, round_to, NumberLexer};
 
@@ -371,7 +372,7 @@ fn write_form(letter: char, args: &[f64], state: State, p: usize) -> (String, Op
 
 /// One unit in the last of `p` decimals.
 pub(crate) fn unit(p: usize) -> f64 {
-    10f64.powi(-(p.min(300) as i32))
+    power_of_ten(-(p.min(300) as i32))
 }
 
 /// The center and the radii an arc is drawn with, or `None` if it is drawn as a line or not at
@@ -384,10 +385,10 @@ pub(crate) fn arc_shape(arc: &Command, (x1, y1): (f64, f64)) -> Option<[f64; 4]>
     if rx == 0.0 || ry == 0.0 || (x1, y1) == (x2, y2) {
         return None;
     }
-    let (sin, cos) = rotation.to_radians().sin_cos();
+    let (sin, cos) = sin_cos(rotation.to_radians());
     let (dx, dy) = ((x1 - x2) / 2.0, (y1 - y2) / 2.0);
     let (px, py) = (cos * dx + sin * dy, cos * dy - sin * dx);
-    let lambda = (px / rx).powi(2) + (py / ry).powi(2);
+    let lambda = (px / rx) * (px / rx) + (py / ry) * (py / ry);
     if lambda > 1.0 {
         rx *= lambda.sqrt();
         ry *= lambda.sqrt();
@@ -442,14 +443,14 @@ pub(crate) fn sampled_outline(commands: &[Command]) -> Vec<Vec<(f64, f64)>> {
                 if let Some([cx, cy, rx, ry]) = arc_shape(command, from) {
                     // A square around the whole ellipse, or for a small arc around that part.
                     let r = rx.max(ry);
-                    let half = (end.0 - from.0).hypot(end.1 - from.1) / 2.0;
+                    let half = hypot(end.0 - from.0, end.1 - from.1) / 2.0;
                     let is_small = matches!(command, Command::Arc(_, _, _, false, ..));
                     if is_small && rx == ry && half < r {
                         // The corners of a box around the arc: its ends moved out by its height.
                         let height = r - (r * r - half * half).max(0.0).sqrt();
                         let middle = ((from.0 + end.0) / 2.0, (from.1 + end.1) / 2.0);
                         let (nx, ny) = (middle.0 - cx, middle.1 - cy);
-                        let length = nx.hypot(ny);
+                        let length = hypot(nx, ny);
                         if length > 0.0 {
                             let (dx, dy) = (nx / length * height, ny / length * height);
                             points.push((from.0 + dx, from.1 + dy));
@@ -516,21 +517,21 @@ pub(crate) fn transformed(commands: &[Command], m: &Matrix) -> Vec<Command> {
 /// The radii and the angle of an ellipse after a transform: the singular values of the matrix
 /// that makes it from the unit circle.
 fn transformed_ellipse(rx: f64, ry: f64, angle: f64, m: &Matrix) -> (f64, f64, f64) {
-    let (sin, cos) = angle.to_radians().sin_cos();
+    let (sin, cos) = sin_cos(angle.to_radians());
     let (a, b) = (m.a * cos + m.c * sin, m.b * cos + m.d * sin);
     let (c, d) = (m.c * cos - m.a * sin, m.d * cos - m.b * sin);
     let (a, b, c, d) = (a * rx, b * rx, c * ry, d * ry);
 
     let (e, f) = ((a + d) / 2.0, (a - d) / 2.0);
     let (g, h) = ((b + c) / 2.0, (b - c) / 2.0);
-    let (q, r) = (e.hypot(h), f.hypot(g));
+    let (q, r) = (hypot(e, h), hypot(f, g));
     let (large, small) = (q + r, (q - r).abs());
     // The factors of a transform are rounded, so a circle may not stay an exact one.
     if large - small <= 1e-4 * large {
         let r = (large + small) / 2.0;
         return (r, r, 0.0);
     }
-    let mut angle = ((h.atan2(e) + g.atan2(f)) / 2.0).to_degrees();
+    let mut angle = ((atan2(h, e) + atan2(g, f)) / 2.0).to_degrees();
     if angle > 90.0 {
         angle -= 180.0;
     } else if angle <= -90.0 {

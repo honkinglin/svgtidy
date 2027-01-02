@@ -7,7 +7,8 @@
     "test:suite": "node test-suite.mjs",
     "test:pkg": "node test-pkg.mjs",
     "test:integrations": "node test-integrations.mjs",
-    "compare:svgo": "node compare-svgo.mjs"
+    "compare:svgo": "node compare-svgo.mjs",
+    "test:cli": "node test-cli.mjs"
   },
   "workspaces": [
     "svgtidy-loader",

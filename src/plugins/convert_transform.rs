@@ -1,3 +1,4 @@
+use crate::math::{atan2, hypot, log10, sin_cos, tan};
 use crate::plugins::util::{extra_decimals, round_to, NumberLexer, Scales};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
@@ -26,7 +27,7 @@ impl ConvertTransform {
     fn linear_precision(&self, x: f64, y: f64, coordinate: f64) -> usize {
         // The error should not be much larger than that of the offsets.
         let magnitude = if coordinate.is_finite() && coordinate >= 1.0 {
-            coordinate.log10() as usize
+            log10(coordinate) as usize
         } else {
             0
         };
@@ -36,7 +37,7 @@ impl ConvertTransform {
             return decimals;
         }
         let significant_digits = decimals.max(4) as i32;
-        let needed = significant_digits - 1 - largest.log10().floor() as i32;
+        let needed = significant_digits - 1 - log10(largest).floor() as i32;
         decimals.max(needed.max(0) as usize)
     }
 }
@@ -174,7 +175,7 @@ fn rotation_string(m: &Matrix, opts: &ConvertTransform) -> Option<String> {
     }
 
     let (sin, cos) = (m.b, m.a);
-    let angle = format_num(m.b.atan2(m.a) * 180.0 / PI, opts.deg_precision);
+    let angle = format_num(atan2(m.b, m.a) * 180.0 / PI, opts.deg_precision);
     if is_approx(m.e, 0.0) && is_approx(m.f, 0.0) {
         return Some(format!("rotate({})", angle));
     }
@@ -295,7 +296,7 @@ pub(crate) fn transform_scale(transform: &str) -> f64 {
     let Some(m) = transform_matrix(transform) else {
         return 1.0;
     };
-    m.a.hypot(m.b).max(m.c.hypot(m.d))
+    hypot(m.a, m.b).max(hypot(m.c, m.d))
 }
 
 /// A transform list as one matrix, or `None` if it has a syntax error.
@@ -376,8 +377,7 @@ fn parse_transform(s: &str) -> Option<Vec<Matrix>> {
                 let cy = *args.get(2).unwrap_or(&0.0);
 
                 let rad = angle * PI / 180.0;
-                let c = rad.cos();
-                let s = rad.sin();
+                let (s, c) = sin_cos(rad);
 
                 // define rotate(a, cx, cy) as translate(cx, cy) rotate(a) translate(-cx, -cy)
                 let mut m = Matrix::identity();
@@ -417,7 +417,7 @@ fn parse_transform(s: &str) -> Option<Vec<Matrix>> {
                 matrices.push(Matrix {
                     a: 1.0,
                     b: 0.0,
-                    c: rad.tan(),
+                    c: tan(rad),
                     d: 1.0,
                     e: 0.0,
                     f: 0.0,
@@ -428,7 +428,7 @@ fn parse_transform(s: &str) -> Option<Vec<Matrix>> {
                 let rad = a * PI / 180.0;
                 matrices.push(Matrix {
                     a: 1.0,
-                    b: rad.tan(),
+                    b: tan(rad),
                     c: 0.0,
                     d: 1.0,
                     e: 0.0,

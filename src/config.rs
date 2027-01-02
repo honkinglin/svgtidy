@@ -1,7 +1,7 @@
 //! Options as JSON: a `svgtidy.config.json` file, or the options object of the JavaScript API.
 //! Configurations for SVGO are understood, too, as far as the plugins have the same parameters.
 
-use crate::pipeline::{plugin_descriptors, OptimizeOptions};
+use crate::pipeline::{plugin_descriptors, unknown_plugin_names, OptimizeOptions};
 use crate::plugins::PluginParams;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -14,6 +14,25 @@ pub struct Config {
     pub pretty: bool,
     /// JavaScript only: throw if the input is invalid.
     pub strict: bool,
+}
+
+/// The options of the command line, which win over the ones in a configuration file. In Rust so that
+/// the program and the command in the npm package can't differ.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct Overrides {
+    pub preset: Option<String>,
+    pub precision: Option<u8>,
+    pub enable: Vec<String>,
+    pub disable: Vec<String>,
+    pub prefix_ids: Option<String>,
+    pub remove_attrs: Vec<String>,
+    /// `#id` or `.class`.
+    pub remove_elements: Vec<String>,
+    /// `NAME=VALUE`.
+    pub add_attribute: Vec<String>,
+    pub add_class: Vec<String>,
+    pub pretty: bool,
 }
 
 /// The names of the presets, see [`apply_preset`].
@@ -81,7 +100,83 @@ const OPTIONS: [&str; 17] = [
 
 type Object = Map<String, Value>;
 
+impl Overrides {
+    /// From an object with the names of the command line options.
+    pub(crate) fn from_json(json: &str) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
+        let object = value.as_object().ok_or("options must be an object")?;
+        Ok(Self {
+            preset: string(object, "preset")?,
+            precision: precision(object, "precision")?.map(|precision| precision as u8),
+            enable: strings(object, "enable")?,
+            disable: strings(object, "disable")?,
+            prefix_ids: string(object, "prefix-ids")?,
+            remove_attrs: strings(object, "remove-attrs")?,
+            remove_elements: strings(object, "remove-elements")?,
+            add_attribute: strings(object, "add-attribute")?,
+            add_class: strings(object, "add-class")?,
+            pretty: boolean(object, "pretty")?.unwrap_or(false),
+        })
+    }
+
+    fn add_params(&self, params: &mut PluginParams) -> Result<(), String> {
+        if let Some(prefix) = &self.prefix_ids {
+            params.prefix_ids = Some(prefix.clone());
+        }
+        params.remove_attrs.extend(self.remove_attrs.clone());
+        params.add_classes.extend(self.add_class.clone());
+        for selector in &self.remove_elements {
+            if let Some(id) = selector.strip_prefix('#') {
+                params.remove_ids.push(id.to_string());
+            } else if let Some(class) = selector.strip_prefix('.') {
+                params.remove_classes.push(class.to_string());
+            } else {
+                return Err(format!(
+                    "--remove-elements needs #id or .class, not {selector:?}"
+                ));
+            }
+        }
+        for attribute in &self.add_attribute {
+            let (name, value) = attribute
+                .split_once('=')
+                .ok_or_else(|| format!("--add-attribute needs NAME=VALUE, not {attribute:?}"))?;
+            // Instead of the one from the configuration file.
+            params.add_attributes.retain(|(other, _)| other != name);
+            let attribute = (name.to_string(), value.to_string());
+            params.add_attributes.push(attribute);
+        }
+        params.validate()
+    }
+}
+
 impl Config {
+    #[doc(hidden)]
+    pub fn apply(&mut self, overrides: &Overrides) -> Result<(), String> {
+        self.pretty |= overrides.pretty;
+        let options = &mut self.optimize;
+        if let Some(preset) = &overrides.preset {
+            // Replaces the plugins that the file turns on and off.
+            let defaults = OptimizeOptions::default();
+            options.enable = defaults.enable;
+            options.disable = defaults.disable;
+            apply_preset(options, preset)?;
+        }
+        if let Some(precision) = overrides.precision {
+            options.precision = precision as usize;
+            options.precisions.clear();
+        }
+        for name in &overrides.enable {
+            options.disable.remove(name);
+            options.enable.insert(name.clone());
+        }
+        options.disable.extend(overrides.disable.iter().cloned());
+        let unknown = unknown_plugin_names(options);
+        if !unknown.is_empty() {
+            return Err(format!("Unknown plugin(s): {}", unknown.join(", ")));
+        }
+        overrides.add_params(&mut options.params)
+    }
+
     pub fn from_json(json: &str) -> Result<Self, String> {
         let value: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
         Self::from_value(&value)

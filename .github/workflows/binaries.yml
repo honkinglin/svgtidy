@@ -1,0 +1,94 @@
+name: Binaries
+
+# Builds the command line program for the GitHub releases.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release to add the files to
+        type: string
+        required: true
+  # To try it, or to add the files to a release where it failed.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to add the files to, such as v0.5.0. Without it they are only built.
+        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/binaries.yml"
+      - "scripts/package-binary.sh"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # With musl they run on every Linux distribution.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      # Runs for macOS on Intel, too, through Rosetta.
+      - name: Test
+        run: cargo test --locked --release --target ${{ matrix.target }} --test cli_test
+
+      - name: Build and pack
+        run: ./scripts/package-binary.sh ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: svgtidy-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  upload:
+    needs: build
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # for the files of the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Add the files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          cd dist
+          sha256sum svgtidy-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" ./* --clobber --repo "$GITHUB_REPOSITORY"

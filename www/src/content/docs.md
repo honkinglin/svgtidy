@@ -9,7 +9,14 @@ For JavaScript projects:
 npm install svgtidy
 ```
 
-The command line program needs [Rust](https://www.rust-lang.org/tools/install):
+The command line program runs without installing anything, if there is Node.js:
+```bash
+npx svgtidy icons/ -o dist/
+```
+
+The native program does the same and is faster for many files. Download it from the
+[latest release](https://github.com/honkinglin/svgtidy/releases/latest), or get it with
+[Rust](https://www.rust-lang.org/tools/install):
 ```bash
 cargo install svgtidy
 ```
