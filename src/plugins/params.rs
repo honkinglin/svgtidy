@@ -238,7 +238,10 @@ impl PrefixIds<'_> {
             // `&quot;` is a quote, too.
             let id = value[range.clone()].trim_end_matches("&quot");
             let before = value[..range.start - 1].trim_end_matches("&quot;");
-            let is_url = before.trim_end_matches(['"', '\'', ' ']).ends_with("url(");
+            let is_url = before
+                .trim_end_matches(['"', '\'', ' '])
+                .to_ascii_lowercase()
+                .ends_with("url(");
             if is_url && ids.contains(id) {
                 out.push_str(&value[copied..range.start]);
                 out.push_str(&self.add(id));

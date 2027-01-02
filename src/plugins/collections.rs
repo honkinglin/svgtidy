@@ -9,11 +9,12 @@ pub fn find_used_ids(node: &Node, used_ids: &mut HashSet<String>) {
                 extract_ids_from_attr(key, value, used_ids);
             }
 
-            // Rules of a stylesheet may refer to ids, too: `.a{fill:url(#b)}`
+            // Rules of a stylesheet may refer to ids, too: `.a{fill:url(#b)}`. Colors and selectors
+            // look similar; at worst they keep an element that could be removed.
             if elem.name == "style" {
                 for child in &elem.children {
                     if let Node::Text(css) | Node::Cdata(css) = child {
-                        extract_ids_from_css(css, used_ids);
+                        add_hash_references(css, used_ids);
                     }
                 }
             }
@@ -24,16 +25,6 @@ pub fn find_used_ids(node: &Node, used_ids: &mut HashSet<String>) {
             }
         }
         _ => {}
-    }
-}
-
-fn extract_ids_from_css(css: &str, used_ids: &mut HashSet<String>) {
-    for rest in css.split("url(").skip(1) {
-        let Some(end) = rest.find(')') else { continue };
-        let url = rest[..end].trim().trim_matches(['"', '\'']);
-        if let Some(id) = url.strip_prefix('#') {
-            used_ids.insert(id.to_string());
-        }
     }
 }
 
@@ -123,10 +114,52 @@ pub fn timing_reference(part: &str) -> Option<&str> {
     is_id.then_some(id)
 }
 
-fn extract_ids_from_attr(key: &str, value: &str, used_ids: &mut HashSet<String>) {
-    for range in hash_references(value) {
-        used_ids.insert(value[range].to_string());
+fn add_hash_references(value: &str, used_ids: &mut HashSet<String>) {
+    used_ids.extend(
+        hash_references(value)
+            .into_iter()
+            .map(|range| value[range].to_string()),
+    );
+    if value.contains('\\') {
+        let value = unescape_css(value);
+        used_ids.extend(
+            hash_references(&value)
+                .into_iter()
+                .map(|range| value[range].to_string()),
+        );
     }
+}
+
+/// Replaces the escapes of CSS: `\62 c` and `\bc` with a code point, `\.` with the character.
+fn unescape_css(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut chars = css.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let mut code = None;
+        for _ in 0..6 {
+            let Some(digit) = chars.peek().and_then(|c| c.to_digit(16)) else {
+                break;
+            };
+            code = Some(code.unwrap_or(0) * 16 + digit);
+            chars.next();
+        }
+        if let Some(code) = code {
+            out.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+            // One space ends the number.
+            chars.next_if(|c| c.is_ascii_whitespace());
+        } else {
+            out.extend(chars.next());
+        }
+    }
+    out
+}
+
+fn extract_ids_from_attr(key: &str, value: &str, used_ids: &mut HashSet<String>) {
+    add_hash_references(value, used_ids);
 
     if is_idref_list_attr(key) {
         used_ids.extend(value.split_whitespace().map(str::to_string));

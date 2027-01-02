@@ -1,6 +1,6 @@
 use crate::path::{parse_path_data, sampled_outline};
 use crate::plugins::paint::{Paint, Value};
-use crate::plugins::util::{animated_ids, is_animated};
+use crate::plugins::util::{animated_ids, is_animated, may_have_url};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
 use std::collections::HashSet;
@@ -78,7 +78,7 @@ fn can_be_merged(elem: &Element) -> bool {
         && elem.attributes.iter().all(|(name, value)| {
             // Gradients, masks etc. are placed relative to the path's bounding box, and are
             // applied to each path separately.
-            !value.contains("url(")
+            !may_have_url(value)
                 && !name.starts_with("marker")
                 && !matches!(
                     name.as_str(),

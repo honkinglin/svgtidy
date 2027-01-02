@@ -1,6 +1,6 @@
 //! What an element is painted with, as far as the document alone tells.
 
-use crate::plugins::util::{has_element, parse_declarations};
+use crate::plugins::util::{has_element, may_have_url, parse_declarations};
 use crate::tree::{Element, Node};
 
 const PROPERTIES: [&str; 18] = [
@@ -121,7 +121,7 @@ impl Paint {
     pub fn is_plain(&self, name: &str) -> bool {
         match self.get(name) {
             Value::Initial => true,
-            Value::Set(value) => !value.contains("url(") && !value.contains("var("),
+            Value::Set(value) => !may_have_url(value) && !value.contains("var("),
             Value::Unknown => false,
         }
     }

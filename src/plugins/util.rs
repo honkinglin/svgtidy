@@ -7,6 +7,15 @@ use std::collections::{HashMap, HashSet};
 /// Beyond this many decimal places an `f64` carries no more information, so rounding is skipped.
 const MAX_PRECISION: usize = 15;
 
+/// True if a value may contain `url(...)`, in any case or written with escapes.
+pub fn may_have_url(value: &str) -> bool {
+    value.contains('\\')
+        || value
+            .as_bytes()
+            .windows(4)
+            .any(|part| part.eq_ignore_ascii_case(b"url("))
+}
+
 /// Rounds `n` to `precision` decimal places. Never panics, whatever the precision.
 pub fn round_to(n: f64, precision: usize) -> f64 {
     if precision > MAX_PRECISION || !n.is_finite() {

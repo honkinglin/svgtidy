@@ -78,8 +78,19 @@ mod tests {
 
     #[test]
     fn test_keep_ids_used_in_stylesheet() {
-        for url in ["#a", "'#a'", "\"#a\"", " #a "] {
-            let input = format!("<svg><defs><linearGradient id=\"a\"/><style>.x{{fill:url({url})}}</style></defs></svg>");
+        for url in [
+            "url(#a)",
+            "url('#a')",
+            "url(\"#a\")",
+            "url( #a )",
+            "URL(#a)",
+            "url(#\\61)",
+            "url(#\\61 )",
+            "url(\\#a)",
+        ] {
+            let input = format!(
+                "<svg><defs><linearGradient id=\"a\"/><style>.x{{fill:{url}}}</style></defs></svg>"
+            );
             let mut doc = parser::parse(&input).unwrap();
             RemoveUselessDefs.apply(&mut doc);
             assert!(printer::print(&doc).contains("linearGradient"), "{url}");

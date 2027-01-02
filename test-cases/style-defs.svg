@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 60">
+  <defs>
+    <style>
+      .fill { fill: url(#gradient); }
+      .quoted { fill: url("#radial"); }
+      .clipped { clip-path: url('#clip'); }
+    </style>
+    <linearGradient id="gradient"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+    <radialGradient id="radial"><stop offset="0" stop-color="gold"/><stop offset="1" stop-color="green"/></radialGradient>
+    <clipPath id="clip"><circle cx="75" cy="15" r="12"/><circle cx="75" cy="45" r="12"/></clipPath>
+  </defs>
+  <path class="fill" d="M2 2h26v26H2z"/>
+  <path class="fill" d="M2 32h26v26H2z"/>
+  <path class="quoted" d="M32 2h26v26H32z"/>
+  <path class="quoted" d="M32 32h26v26H32z"/>
+  <path class="clipped" d="M60 0h30v30H60z"/>
+  <path class="clipped" d="M60 30h30v30H60z"/>
+</svg>

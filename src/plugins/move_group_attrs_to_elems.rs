@@ -1,4 +1,4 @@
-use crate::plugins::util::{animated_ids, has_element};
+use crate::plugins::util::{animated_ids, has_element, may_have_url};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
 use std::collections::HashSet;
@@ -43,11 +43,7 @@ fn can_move_transform(group: &Element, animated: &HashSet<String>) -> bool {
 
     // clip-path, mask, filter, url() paints and markers are resolved in the group's coordinate
     // system, so the transform has to stay where they can see it.
-    if group
-        .attributes
-        .values()
-        .any(|value| value.contains("url("))
-    {
+    if group.attributes.values().any(|value| may_have_url(value)) {
         return false;
     }
 
@@ -169,6 +165,7 @@ mod tests {
             "<svg><g transform=\"translate(5)\" mask=\"url(#m)\"><rect/></g></svg>",
             "<svg><g transform=\"scale(2)\" filter=\"url(#f)\"><rect/></g></svg>",
             "<svg><g transform=\"scale(2)\" fill=\"url(#g)\"><rect/></g></svg>",
+            "<svg><g transform=\"scale(2)\" fill=\"URL(#g)\"><rect/></g></svg>",
             "<svg><g transform=\"scale(2)\" style=\"filter:url(#f)\"><rect/></g></svg>",
         ] {
             let mut doc = parser::parse(input).unwrap();

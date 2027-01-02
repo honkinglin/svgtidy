@@ -39,7 +39,8 @@ impl CleanupIds {
 
 impl Plugin for CleanupIds {
     fn apply(&self, doc: &mut Document) {
-        if has_style_element(&doc.root) {
+        // References in stylesheets, or with escapes (`url(#\62 c)`), would not be renamed.
+        if has_style_or_escapes(&doc.root) {
             return;
         }
 
@@ -168,9 +169,16 @@ fn short_id(mut index: usize) -> String {
     out
 }
 
-fn has_style_element(nodes: &[Node]) -> bool {
+fn has_style_or_escapes(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
-        Node::Element(elem) => elem.name == "style" || has_style_element(&elem.children),
+        Node::Element(elem) => {
+            elem.name == "style"
+                || elem
+                    .attributes
+                    .values()
+                    .any(|v| v.contains('\\') && v.contains('#'))
+                || has_style_or_escapes(&elem.children)
+        }
         _ => false,
     })
 }
@@ -235,6 +243,14 @@ mod tests {
         let output = printer::print(&doc);
 
         assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn test_keep_ids_with_escaped_references() {
+        let input = r#"<svg><linearGradient id="grad"/><rect style="fill:url(#gr\61 d)"/></svg>"#;
+        let mut doc = parser::parse(input).unwrap();
+        CleanupIds::default().apply(&mut doc);
+        assert_eq!(printer::print(&doc), input);
     }
 
     #[test]

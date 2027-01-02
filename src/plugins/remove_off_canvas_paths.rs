@@ -1,6 +1,6 @@
 use crate::path::{parse_path_data, sampled_outline};
 use crate::plugins::paint::Paint;
-use crate::plugins::util::{animated_ids, is_animated, NumberLexer};
+use crate::plugins::util::{animated_ids, is_animated, may_have_url, NumberLexer};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::HashSet;
@@ -50,7 +50,7 @@ fn remove_in(nodes: &mut Vec<Node>, context: &Context, parent: &Paint) {
         // Moved, or used somewhere else, or part of the area an effect applies to.
         let is_fixed = elem.attributes.iter().all(|(name, value)| {
             !matches!(name.as_str(), "id" | "transform" | "style")
-                && (!value.contains("url(") || matches!(name.as_str(), "fill" | "stroke"))
+                && (!may_have_url(value) || matches!(name.as_str(), "fill" | "stroke"))
         }) && !is_animated(elem, context.animated);
         if !is_fixed {
             return true;

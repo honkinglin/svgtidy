@@ -3,7 +3,7 @@ use crate::path_simplify::{write_shortest, Painting};
 use crate::plugins::convert_transform::transform_matrix;
 use crate::plugins::paint::Paint;
 use crate::plugins::util::{
-    animated_ids, extra_decimals, format_number, is_animated, round_to, Scales,
+    animated_ids, extra_decimals, format_number, is_animated, may_have_url, round_to, Scales,
 };
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
@@ -81,7 +81,7 @@ fn apply_transform(
         matches!(
             name.as_str(),
             "id" | "pathLength" | "vector-effect" | "transform-origin"
-        ) || value.contains("url(")
+        ) || may_have_url(value)
             || (name == "style" && (value.contains("transform") || value.contains("stroke")))
     });
     if is_dependent || painting.markers || !paint.is_plain("fill") || !paint.is_plain("stroke") {

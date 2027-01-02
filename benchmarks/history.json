@@ -1,5 +1,24 @@
 [
   {
+    "version": "0.4.2",
+    "svgo": "4.0.1",
+    "cpu": "Apple M3 Pro",
+    "size": {
+      "Tabler": -6,
+      "Lucide": 2.21,
+      "Material Symbols": 0.18,
+      "Simple Icons": -1.88,
+      "Twemoji": -2.22,
+      "Devicon": -1.35,
+      "OpenMoji": -3.72,
+      "Total": -1.95
+    },
+    "speed": {
+      "svgo": 1.35,
+      "multipass": 2.44
+    }
+  },
+  {
     "version": "0.4.1",
     "svgo": "4.0.1",
     "cpu": "Apple M3 Pro",

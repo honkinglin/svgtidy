@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
 
 ### Fixed
 
 - Gradients, clip paths and other elements in `<defs>` that only a `<style>` element refers to, as in
-  `.a{fill:url(#b)}`, are no longer removed. This is common in files from Illustrator.
+  `.a{fill:url(#b)}`, are no longer removed. This is common in files from Illustrator. Thanks to
+  [@localnerve](https://github.com/localnerve)!
+- References in capitals (`URL(#b)`) or with CSS escapes (`url(#\62 )`) are recognized everywhere.
 
 ## 0.4.1
 
