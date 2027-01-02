@@ -25,6 +25,11 @@ impl Element {
             children: Vec::new(),
         }
     }
+
+    /// The name without a namespace prefix: `style` for `svg:style`.
+    pub fn local_name(&self) -> &str {
+        self.name.rsplit(':').next().unwrap_or(&self.name)
+    }
 }
 
 pub struct Document {

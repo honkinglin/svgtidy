@@ -1,5 +1,6 @@
 use crate::plugins::util::{
-    animated_ids, is_animated, selectors_depend_on_names, stylesheet_selectors,
+    animated_ids, is_animated, selectors_depend_on_names, style_may_set, stylesheet_may_set,
+    stylesheet_selectors, GEOMETRY,
 };
 use crate::plugins::Plugin;
 use crate::tree::{Document, Element, Node};
@@ -13,7 +14,9 @@ impl Plugin for ConvertShapeToPath {
     fn apply(&self, doc: &mut Document) {
         // `rect { ... }` would no longer match, and `path { ... }` suddenly would.
         let names = ["rect", "line", "polygon", "polyline", "path"];
-        if selectors_depend_on_names(&stylesheet_selectors(&doc.root), &names) {
+        if selectors_depend_on_names(&stylesheet_selectors(&doc.root), &names)
+            || stylesheet_may_set(&doc.root, &GEOMETRY)
+        {
             return;
         }
         let animated = animated_ids(&doc.root);
@@ -32,8 +35,8 @@ fn convert_shapes_in_nodes(nodes: &mut Vec<Node>, animated: &HashSet<String>) {
 
 fn convert_element(elem: &mut Element, animated: &HashSet<String>) {
     // Animations target the shape's own attributes (width, x1, points, ...), which a path
-    // does not have.
-    if is_animated(elem, animated) {
+    // does not have. The same goes for CSS.
+    if is_animated(elem, animated) || style_may_set(elem, &GEOMETRY) {
         return;
     }
 
@@ -256,6 +259,19 @@ mod tests {
     use super::*;
     use crate::parser;
     use crate::printer;
+
+    #[test]
+    fn test_keep_shapes_with_geometry_in_css() {
+        for input in [
+            "<svg><style>.a{rx:5px}</style><rect class=\"a\" width=\"9\" height=\"9\"/></svg>",
+            "<svg><rect width=\"9\" height=\"9\" style=\"width:5px\"/></svg>",
+            "<svg><style>svg|rect{fill:red}</style><rect width=\"9\" height=\"9\"/></svg>",
+        ] {
+            let mut doc = parser::parse(input).unwrap();
+            ConvertShapeToPath.apply(&mut doc);
+            assert_eq!(printer::print(&doc), input);
+        }
+    }
 
     #[test]
     fn test_rect_to_path() {

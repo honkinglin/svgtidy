@@ -1,13 +1,24 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { optimize, optimizeWithStats, plugins } from 'svgtidy';
-import { Check, Copy, FileCode, FileDiff, Image as ImageIcon, Link, RotateCcw } from 'lucide-react';
+import {
+  Bug,
+  Check,
+  Copy,
+  FileCode,
+  FileDiff,
+  FolderOpen,
+  Image as ImageIcon,
+  Link,
+  RotateCcw,
+} from 'lucide-react';
 import Editor from 'react-simple-code-editor';
 import { highlight, languages } from 'prismjs';
 import 'prismjs/components/prism-markup';
 import 'prismjs/themes/prism-tomorrow.css';
 import { diffLines } from '../lib/diff';
 import type { DiffLine } from '../lib/diff';
+import { Report } from './Report';
 import { fromHash, toHash } from '../lib/share';
 import type { Preset, Settings } from '../lib/share';
 
@@ -37,6 +48,9 @@ const DEFAULT_SETTINGS: Settings = {
 
 /** Coloring longer texts makes typing slow. */
 const MAX_HIGHLIGHT = 50_000;
+
+/** The address `/#report` opens the playground ready for a report. */
+const REPORT_HASH = '#report';
 
 type View = 'preview' | 'code' | 'diff';
 
@@ -135,10 +149,16 @@ export function Playground() {
   const [view, setView] = useState<View>('preview');
   const [done, setDone] = useState<'copy' | 'link' | null>(null);
   const [linkError, setLinkError] = useState(false);
+  const [isReporting, setIsReporting] = useState(false);
   const section = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const load = async () => {
+      if (window.location.hash === REPORT_HASH) {
+        setIsReporting(true);
+        section.current?.scrollIntoView();
+        return;
+      }
       const shared = await fromHash(window.location.hash);
       if (!shared) return;
       const known = (names: string[]) => names.filter((name) => PLUGIN_NAMES.has(name));
@@ -163,6 +183,7 @@ export function Playground() {
   }, [deferredInput, deferredSettings]);
 
   const applied = useMemo(() => new Set(result?.plugins), [result]);
+  const appliedNames = useMemo(() => [...applied], [applied]);
   const inputSize = useMemo(() => new Blob([deferredInput]).size, [deferredInput]);
   const change =
     result && inputSize > 0 ? ((result.outputSize / inputSize - 1) * 100).toFixed(1) : null;
@@ -195,6 +216,14 @@ export function Playground() {
       setTimeout(() => setDone(null), 2000);
     } catch {
       setLinkError(true);
+    }
+  };
+
+  const closeReport = () => {
+    setIsReporting(false);
+    // So that the link in the header works again.
+    if (window.location.hash === REPORT_HASH) {
+      window.history.replaceState(window.history.state, '', window.location.pathname);
     }
   };
 
@@ -268,6 +297,14 @@ export function Playground() {
                 {done === 'link' ? <Check size={16} /> : <Link size={16} />}
                 {done === 'link' ? 'Link copied' : 'Share'}
               </button>
+              <button
+                className={`${button} gap-2 px-2`}
+                aria-expanded={isReporting}
+                onClick={() => (isReporting ? closeReport() : setIsReporting(true))}
+              >
+                <Bug size={16} />
+                Report a problem
+              </button>
             </div>
           </div>
           {linkError && (
@@ -302,13 +339,45 @@ export function Playground() {
           </details>
         </div>
 
+        {isReporting && (
+          <Report
+            svg={deferredInput === DEFAULT_SVG ? '' : deferredInput}
+            settings={deferredSettings}
+            output={result?.data ?? null}
+            error={error}
+            applied={appliedNames}
+            onClose={closeReport}
+          />
+        )}
+
         <div className="grid md:grid-cols-2 gap-6 md:min-h-[450px]">
           <div className="min-w-0 flex flex-col bg-bg border border-border rounded-xl overflow-hidden shadow-sm">
             <div className="flex justify-between items-center px-4 py-3 bg-surface border-b border-border h-[50px]">
               <span className="font-semibold text-sm">Input SVG</span>
-              <span className="text-xs px-2 py-1 bg-border rounded text-text-muted font-mono">
-                {inputSize} bytes
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-xs px-2 py-1 bg-border rounded text-text-muted font-mono">
+                  {inputSize} bytes
+                </span>
+                <label
+                  className={`${button} cursor-pointer focus-within:ring-2 focus-within:ring-primary`}
+                  title="Open a file"
+                >
+                  <FolderOpen size={16} />
+                  <input
+                    type="file"
+                    accept=".svg,image/svg+xml"
+                    aria-label="Open a file"
+                    className="sr-only"
+                    onChange={async (event) => {
+                      const field = event.target;
+                      const file = field.files?.[0];
+                      if (file) setInput(await file.text());
+                      // So that the same file can be opened again.
+                      field.value = '';
+                    }}
+                  />
+                </label>
+              </div>
             </div>
             <CodeEditor value={input} onChange={setInput} label="Input SVG" id="input-editor" />
           </div>

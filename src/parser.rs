@@ -20,9 +20,45 @@ struct Entities {
     values: HashMap<String, String>,
     external: HashSet<String>,
     expanded: usize,
+    /// The XML declaration names another encoding than UTF-8.
+    is_ascii: bool,
 }
 
 impl Entities {
+    /// Replaces references such as `&#35;` by the character, so that ids and CSS can be compared.
+    /// Only for letters, digits and punctuation without a meaning in XML.
+    fn decode_characters(&self, text: String) -> String {
+        if !text.contains("&#") {
+            return text;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(start) = rest.find("&#") {
+            out.push_str(&rest[..start]);
+            rest = &rest[start..];
+            let end = rest.find(';').map_or(rest.len(), |end| end + 1);
+            let number = rest[2..end].trim_end_matches(';');
+            let code = match number.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                None => number.parse().ok(),
+            }
+            .filter(|_| !number.contains('+'));
+            let character = code.and_then(char::from_u32).filter(|c| {
+                if c.is_ascii() {
+                    c.is_ascii_graphic() && !matches!(c, '&' | '<' | '>' | '"' | '\'')
+                } else {
+                    c.is_alphanumeric() && !self.is_ascii
+                }
+            });
+            match character {
+                Some(c) if rest[..end].ends_with(';') => out.push(c),
+                _ => out.push_str(&rest[..end]),
+            }
+            rest = &rest[end..];
+        }
+        out + rest
+    }
+
     /// For attributes, which can't contain elements.
     fn expand_attribute<'a>(&mut self, input: &'a str) -> Result<Cow<'a, str>, String> {
         let expanded = self.expand(input)?;
@@ -231,6 +267,10 @@ fn parse_nodes(
                         let nodes = parse_expanded(&content, entities, depth + 1)?;
                         current.children.extend(nodes);
                     }
+                    content if current.local_name() == "style" => {
+                        let content = entities.decode_characters(content.into_owned());
+                        current.children.push(Node::Text(content));
+                    }
                     content => current.children.push(Node::Text(content.into_owned())),
                 }
             } else if !content.trim().is_empty() {
@@ -266,6 +306,10 @@ fn parse_nodes(
             }
             Event::Decl(_) | Event::PI(_) => {
                 let content = inner(raw, "<?", "?>");
+                if matches!(event, Event::Decl(_)) {
+                    let content = content.to_ascii_lowercase();
+                    entities.is_ascii = content.contains("encoding") && !content.contains("utf-8");
+                }
                 let (target, content) = content
                     .split_once(|c: char| c.is_ascii_whitespace())
                     .unwrap_or((content, ""));
@@ -307,6 +351,7 @@ fn parse_tag(tag: &BytesStart, entities: &mut Entities) -> Result<Element, Strin
             return Err(format!("Unescaped < in the attribute {name}"));
         }
         let value = entities.expand_attribute(value)?.into_owned();
+        let value = entities.decode_characters(value);
         element.attributes.insert(name, value);
     }
     Ok(element)
@@ -473,6 +518,17 @@ mod tests {
     fn test_parse_rejects_mismatched_closing_tag() {
         assert!(parse("<svg><g></svg>").is_err());
         assert!(parse("<svg></svg></g>").is_err());
+    }
+
+    #[test]
+    fn test_parse_decodes_character_references() {
+        let svg = "<svg id=\"&#1090;\" b=\"url(&#x23;a&#62;&#10;&#160;&#38;&#)\"><style>url(&#35;a)</style>&#35;</svg>";
+        let decoded = "<svg id=\"\u{442}\" b=\"url(#a&#62;&#10;&#160;&#38;&#)\"><style>url(#a)</style>&#35;</svg>";
+        assert_eq!(printer::print(&parse(svg).unwrap()), decoded);
+
+        // Written with another encoding, the file can only have ASCII characters.
+        let latin = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><svg id=\"&#1090;\"/>";
+        assert_eq!(printer::print(&parse(latin).unwrap()), latin);
     }
 
     #[test]

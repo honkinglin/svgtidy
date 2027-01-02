@@ -59,7 +59,7 @@ impl Paint {
     pub fn enter(&self, elem: &Element) -> Self {
         let mut paint = self.clone();
         let is_definition = matches!(
-            elem.name.as_str(),
+            elem.local_name(),
             "defs" | "symbol" | "marker" | "pattern" | "clipPath" | "mask"
         );
         if is_definition || (self.has_use && elem.attributes.contains_key("id")) {

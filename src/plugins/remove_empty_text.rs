@@ -18,7 +18,7 @@ fn remove_empty_text_from_nodes(nodes: &mut Vec<Node>, preserve: bool) {
     for node in nodes {
         if let Node::Element(elem) = node {
             // Whitespace between <tspan>s is a visible space, and foreignObject holds HTML.
-            if matches!(elem.name.as_str(), "text" | "foreignObject") {
+            if matches!(elem.local_name(), "text" | "foreignObject") {
                 continue;
             }
             let preserve = match elem.attributes.get("xml:space").map(String::as_str) {

@@ -258,7 +258,7 @@ impl InheritedProperties {
 /// True if an element with this name exists anywhere in the tree.
 pub fn has_element(nodes: &[Node], name: &str) -> bool {
     nodes.iter().any(|node| match node {
-        Node::Element(elem) => elem.name == name || has_element(&elem.children, name),
+        Node::Element(elem) => elem.local_name() == name || has_element(&elem.children, name),
         _ => false,
     })
 }
@@ -334,6 +334,54 @@ pub fn simple_style_text(children: &[Node]) -> Option<String> {
     (!css.contains(['&', '<'])).then_some(css)
 }
 
+/// Properties that change the geometry of shapes, like the attributes of the same names.
+pub const GEOMETRY: [&str; 8] = ["x", "y", "width", "height", "cx", "cy", "rx", "ry"];
+
+/// True if CSS may set one of these properties on an element that has the attribute, too. CSS wins,
+/// and whether a rule applies, such as one in `@media`, can't be told.
+pub fn css_may_set(css: &str, names: &[&str]) -> bool {
+    css.contains('\\')
+        || css.contains("@import")
+        || css.split(['{', '}', ';']).any(|declaration| {
+            let Some((name, _)) = declaration.split_once(':') else {
+                return false;
+            };
+            let name = name.rsplit("*/").next().unwrap_or(name).trim();
+            name.eq_ignore_ascii_case("all") || names.iter().any(|n| n.eq_ignore_ascii_case(name))
+        })
+}
+
+/// `css_may_set` for all `<style>` elements.
+pub fn stylesheet_may_set(nodes: &[Node], names: &[&str]) -> bool {
+    nodes.iter().any(|node| {
+        let Node::Element(elem) = node else {
+            return false;
+        };
+        let is_set = |child: &Node| {
+            matches!(child, Node::Text(css) | Node::Cdata(css) if css_may_set(css, names))
+        };
+        (elem.local_name() == "style" && elem.children.iter().any(is_set))
+            || stylesheet_may_set(&elem.children, names)
+    })
+}
+
+/// `css_may_set` for the `style` attribute.
+pub fn style_may_set(elem: &Element, names: &[&str]) -> bool {
+    let style = elem.attributes.get("style");
+    style.is_some_and(|css| css_may_set(css, names))
+}
+
+/// True if a stylesheet selects elements by a presentation attribute, as in `[fill="red"]`. Changing
+/// or removing the attribute would change what is selected.
+pub fn selectors_depend_on_attributes(selectors: &str) -> bool {
+    selectors.split('[').skip(1).any(|selector| {
+        let name = selector.trim_start();
+        !["class", "id", "data-", "aria-"]
+            .iter()
+            .any(|other| name.starts_with(other))
+    })
+}
+
 /// The selectors of all `<style>` elements, for checking what a stylesheet depends on.
 /// Declarations are left out, so `stroke-linejoin` is not mistaken for a selector.
 pub fn stylesheet_selectors(nodes: &[Node]) -> String {
@@ -345,7 +393,7 @@ pub fn stylesheet_selectors(nodes: &[Node]) -> String {
 fn collect_selectors(nodes: &[Node], selectors: &mut String) {
     for node in nodes {
         let Node::Element(elem) = node else { continue };
-        if elem.name == "style" {
+        if elem.local_name() == "style" {
             for child in &elem.children {
                 let (Node::Text(css) | Node::Cdata(css)) = child else {
                     continue;
@@ -366,9 +414,9 @@ fn collect_selectors(nodes: &[Node], selectors: &mut String) {
 /// True if a stylesheet may select elements by one of these element names, or in a way that can
 /// depend on the element name (attribute selectors, `:first-of-type`, ...).
 pub fn selectors_depend_on_names(selectors: &str, names: &[&str]) -> bool {
-    selectors.contains(['[', ':'])
+    selectors.contains(['[', ':', '\\'])
         || selectors
-            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '>' | '+' | '~' | '.' | '#'))
+            .split(|c: char| c.is_whitespace() || ",>+~.#|/".contains(c))
             .any(|word| names.contains(&word))
 }
 
@@ -382,12 +430,15 @@ pub fn selectors_depend_on_siblings(selectors: &str) -> bool {
 /// elements that show them. Coordinates in a magnified element need more decimals.
 pub struct Scales {
     uses: HashMap<String, f64>,
+    /// The largest scale in a stylesheet. Any element could have it.
+    stylesheet: f64,
 }
 
 impl Scales {
     pub fn collect(nodes: &[Node]) -> Self {
         let mut scales = Self {
             uses: HashMap::new(),
+            stylesheet: stylesheet_scale(nodes),
         };
         // Another round for each level of `<use>` inside of used content, within reason.
         for _ in 0..3 {
@@ -422,11 +473,43 @@ impl Scales {
     pub fn of(&self, elem: &Element, parent: f64) -> f64 {
         let used = elem.attributes.get("id").and_then(|id| self.uses.get(id));
         let parent = used.map_or(parent, |scale| scale.max(parent));
+        let parent = parent.max(self.stylesheet);
+        // CSS replaces the attribute.
+        if let Some(style) = elem.attributes.get("style") {
+            if style.contains("transform") {
+                return parent * css_scale(style);
+            }
+        }
         match elem.attributes.get("transform") {
             Some(transform) => parent * transform_scale(transform),
             None => parent,
         }
     }
+}
+
+/// The largest scale of the `transform` declarations in CSS, at least 1.
+fn css_scale(css: &str) -> f64 {
+    css.split(['{', '}', ';'])
+        .filter_map(|declaration| declaration.split_once(':'))
+        .filter(|(name, _)| name.trim().ends_with("transform"))
+        .map(|(_, value)| transform_scale(value.trim()))
+        .fold(1.0, f64::max)
+}
+
+fn stylesheet_scale(nodes: &[Node]) -> f64 {
+    let scale = |node: &Node| match node {
+        Node::Element(elem) if elem.local_name() == "style" => elem
+            .children
+            .iter()
+            .map(|child| match child {
+                Node::Text(css) | Node::Cdata(css) => css_scale(css),
+                _ => 1.0,
+            })
+            .fold(1.0, f64::max),
+        Node::Element(elem) => stylesheet_scale(&elem.children),
+        _ => 1.0,
+    };
+    nodes.iter().map(scale).fold(1.0, f64::max)
 }
 
 /// How many more decimals coordinates need at this scale: one for each factor of ten.

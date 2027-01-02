@@ -1,4 +1,6 @@
-use crate::plugins::util::{selectors_depend_on_siblings, stylesheet_selectors};
+use crate::plugins::util::{
+    selectors_depend_on_attributes, selectors_depend_on_siblings, stylesheet_selectors,
+};
 use crate::plugins::{
     CleanupAttrs, CleanupEnableBackground, CleanupListOfValues, CleanupNumericValues,
     CollapseGroups, ConvertColors, ConvertEllipseToCircle, ConvertOneStopGradients,
@@ -379,14 +381,17 @@ struct DocumentFeatures {
     has_enable_background: bool,
     /// A stylesheet selects elements by their position among their siblings.
     selects_by_position: bool,
+    /// A stylesheet selects elements by presentation attributes.
+    selects_by_attribute: bool,
 }
 
 fn document_features(doc: &Document) -> DocumentFeatures {
     let mut features = DocumentFeatures::default();
     collect_document_features(&doc.root, &mut features);
     if features.has_style_element {
-        features.selects_by_position =
-            selectors_depend_on_siblings(&stylesheet_selectors(&doc.root));
+        let selectors = stylesheet_selectors(&doc.root);
+        features.selects_by_position = selectors_depend_on_siblings(&selectors);
+        features.selects_by_attribute = selectors_depend_on_attributes(&selectors);
     }
     features
 }
@@ -397,7 +402,7 @@ fn collect_document_features(nodes: &[crate::tree::Node], features: &mut Documen
             if elem.name == "g" {
                 features.has_group = true;
             }
-            if elem.name == "style" {
+            if elem.local_name() == "style" {
                 features.has_style_element = true;
             }
             if elem.attributes.contains_key("style") {
@@ -430,6 +435,29 @@ fn should_run_plugin(name: &str, features: &DocumentFeatures) -> bool {
             | "sortDefsChildren"
     );
     if changes_positions && features.selects_by_position {
+        return false;
+    }
+
+    let changes_attributes = matches!(
+        name,
+        "cleanupAttrs"
+            | "cleanupEnableBackground"
+            | "cleanupListOfValues"
+            | "cleanupNumericValues"
+            | "convertColors"
+            | "convertOneStopGradients"
+            | "convertPathData"
+            | "convertStyleToAttrs"
+            | "convertTransform"
+            | "inlineStyles"
+            | "minifyStyles"
+            | "removeDimensions"
+            | "removeEmptyAttrs"
+            | "removeNonInheritableGroupAttrs"
+            | "removeUnknownsAndDefaults"
+            | "removeViewBox"
+    );
+    if changes_attributes && features.selects_by_attribute {
         return false;
     }
 

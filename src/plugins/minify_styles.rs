@@ -35,7 +35,7 @@ fn minify_style_attribute(elem: &mut Element) {
 }
 
 fn minify_style_element(elem: &mut Element) {
-    if elem.name != "style" || !style_attrs_supported(elem) {
+    if elem.local_name() != "style" || !style_attrs_supported(elem) {
         return;
     }
 

@@ -24,12 +24,14 @@ fn merge_style_siblings(nodes: &mut Vec<Node>) {
 
     for node in nodes.drain(..) {
         match node {
-            Node::Element(elem) if elem.name == "style" => {
+            Node::Element(elem) if elem.local_name() == "style" => {
                 if let Some(Node::Element(previous)) = merged.last_mut() {
-                    if previous.name == "style"
+                    if previous.name == elem.name
                         && previous.attributes == elem.attributes
                         && can_merge_style_element(previous)
                         && can_merge_style_element(&elem)
+                        && (is_cdata(previous) == is_cdata(&elem)
+                            || escapes_len(previous) + escapes_len(&elem) <= SAVED)
                     {
                         append_style_contents(previous, &elem);
                         continue;
@@ -45,11 +47,32 @@ fn merge_style_siblings(nodes: &mut Vec<Node>) {
     *nodes = merged;
 }
 
-fn can_merge_style_element(elem: &Element) -> bool {
+/// The length of `<![CDATA[]]>` and `</style><style>`, which are gone after merging.
+const SAVED: usize = 27;
+
+/// How much longer CSS from CDATA gets as text.
+fn escapes_len(elem: &Element) -> usize {
+    let len = |child: &Node| match child {
+        Node::Cdata(css) => 4 * css.matches('&').count() + 3 * css.matches('<').count(),
+        _ => 0,
+    };
+    elem.children.iter().map(len).sum()
+}
+
+/// True if the CSS has to stay in CDATA: outside of it, every `&` and `<` would need an escape.
+fn is_cdata(elem: &Element) -> bool {
     elem.children
         .iter()
-        .all(|child| matches!(child, Node::Text(_) | Node::Cdata(_)))
-        && is_self_contained(&collect_style_text(&elem.children))
+        .any(|child| matches!(child, Node::Cdata(css) if css.contains(['&', '<'])))
+}
+
+fn can_merge_style_element(elem: &Element) -> bool {
+    let is_text = |child: &Node| matches!(child, Node::Text(_));
+    let is_any = |child: &Node| matches!(child, Node::Text(_) | Node::Cdata(_));
+    elem.children.iter().all(is_any)
+        // `&lt;` in text and `<` in CDATA can't be joined.
+        && !(is_cdata(elem) && elem.children.iter().any(is_text))
+        && is_self_contained(&collect_style_text(&elem.children, true))
 }
 
 /// False if the CSS would mean something else, or change what follows, with other CSS around it.
@@ -72,8 +95,9 @@ fn is_self_contained(css: &str) -> bool {
 }
 
 fn append_style_contents(target: &mut Element, source: &Element) {
-    let target_text = collect_style_text(&target.children);
-    let source_text = collect_style_text(&source.children);
+    let in_cdata = is_cdata(target) && is_cdata(source);
+    let target_text = collect_style_text(&target.children, in_cdata);
+    let source_text = collect_style_text(&source.children, in_cdata);
 
     let joined = match (target_text.is_empty(), source_text.is_empty()) {
         (true, true) => String::new(),
@@ -84,17 +108,23 @@ fn append_style_contents(target: &mut Element, source: &Element) {
 
     target.children.clear();
     if !joined.is_empty() {
-        target.children.push(Node::Text(joined));
+        target.children.push(if in_cdata {
+            Node::Cdata(joined)
+        } else {
+            Node::Text(joined)
+        });
     }
 }
 
-fn collect_style_text(children: &[Node]) -> String {
+fn collect_style_text(children: &[Node], in_cdata: bool) -> String {
     let mut out = String::new();
 
     for child in children {
         match child {
-            Node::Text(text) => out.push_str(text),
-            Node::Cdata(text) => out.push_str(&text.replace('&', "&amp;").replace('<', "&lt;")),
+            Node::Cdata(text) if !in_cdata => {
+                out.push_str(&text.replace('&', "&amp;").replace('<', "&lt;"))
+            }
+            Node::Text(text) | Node::Cdata(text) => out.push_str(text),
             _ => {}
         }
     }

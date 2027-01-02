@@ -61,7 +61,7 @@ can run on every build without anyone looking at the result. It is ready when:
 - [x] CI renders complete icon sets, and only known differences are allowed.
 - [ ] That list, [`tests/known-differences.txt`](tests/known-differences.txt), is empty.
 - [x] The render tests cover text and exports from editors.
-- [ ] Every stylesheet is either understood or left alone, `@media` and combinators included, with render
-      tests for both (P1).
+- [x] Every stylesheet is either understood or left alone, `@media` and combinators included, with render
+      tests for both.
 - [ ] The names of plugins and options did not have to change for two minor versions in a row.
 - [ ] There was no report of a rendering bug in the default preset for two months.

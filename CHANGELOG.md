@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.3
+
+### Fixed
+
+- Rules in a `<style>` element win over attributes, and plugins no longer forget that, whatever the
+  selector and also in `@media`:
+  - Elements with `display="none"` or a size of 0 stay if CSS may show them.
+  - Empty groups stay if CSS may set a `filter`.
+  - Gradients with one stop stay if CSS may set its color.
+  - Shapes are not turned into paths if CSS may set their size, position or corners.
+  - Attributes stay as they are if a selector such as `[fill="red"]` looks at them.
+  - Coordinates keep more decimals if a `transform` in CSS magnifies them.
+- The same goes for a `style` attribute that overrides `display` or the size.
+- Stylesheets in elements with a prefix, `<svg:style>`, are recognized.
+- Ids and references with character references, such as `url(&#35;a)`, are matched.
+- Merging stylesheets in CDATA no longer makes the file larger.
+
+### Website
+
+- The playground can [report a problem](https://svgtidy.vercel.app/#report): it compares the images,
+  finds the plugin that causes a difference, and fills in the form on GitHub.
+
 ## 0.4.2
 
 ### Fixed

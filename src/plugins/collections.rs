@@ -11,7 +11,7 @@ pub fn find_used_ids(node: &Node, used_ids: &mut HashSet<String>) {
 
             // Rules of a stylesheet may refer to ids, too: `.a{fill:url(#b)}`. Colors and selectors
             // look similar; at worst they keep an element that could be removed.
-            if elem.name == "style" {
+            if elem.local_name() == "style" {
                 for child in &elem.children {
                     if let Node::Text(css) | Node::Cdata(css) = child {
                         add_hash_references(css, used_ids);

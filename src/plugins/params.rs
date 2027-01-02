@@ -188,7 +188,7 @@ impl PrefixIds<'_> {
             for (name, value) in elem.attributes.iter_mut() {
                 *value = self.attribute(name, value, ids);
             }
-            if elem.name == "style" {
+            if elem.local_name() == "style" {
                 for child in &mut elem.children {
                     if let Node::Text(css) | Node::Cdata(css) = child {
                         *css = self.stylesheet(css, ids);

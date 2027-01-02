@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        This is the most serious kind of bug, thank you for reporting it. The
-        [playground](https://svgtidy.vercel.app/#playground) shows both images side by side and can
-        turn off single plugins; its "Share" link contains the SVG and the options.
+        This is the most serious kind of bug, thank you for reporting it. The easiest way is to
+        [put the SVG into the playground](https://svgtidy.vercel.app/#report): it compares the
+        images, finds the plugin that causes the difference, and fills in this form.
   - type: textarea
     id: svg
     attributes:
@@ -19,7 +19,7 @@ body:
     id: difference
     attributes:
       label: What is different?
-      description: Screenshots help. If you know which plugin causes it, name it.
+      description: Screenshots help, such as the images from the playground ("Copy the images"). If you know which plugin causes it, name it.
     validations:
       required: true
   - type: input

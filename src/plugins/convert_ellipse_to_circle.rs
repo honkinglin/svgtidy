@@ -1,5 +1,6 @@
 use crate::plugins::util::{
-    animated_ids, is_animated, selectors_depend_on_names, stylesheet_selectors,
+    animated_ids, is_animated, selectors_depend_on_names, style_may_set, stylesheet_may_set,
+    stylesheet_selectors,
 };
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
@@ -10,7 +11,9 @@ pub struct ConvertEllipseToCircle;
 impl Plugin for ConvertEllipseToCircle {
     fn apply(&self, doc: &mut Document) {
         let names = ["ellipse", "circle"];
-        if selectors_depend_on_names(&stylesheet_selectors(&doc.root), &names) {
+        if selectors_depend_on_names(&stylesheet_selectors(&doc.root), &names)
+            || stylesheet_may_set(&doc.root, &["rx", "ry"])
+        {
             return;
         }
         let animated = animated_ids(&doc.root);
@@ -21,8 +24,11 @@ impl Plugin for ConvertEllipseToCircle {
 fn process_nodes(nodes: &mut Vec<Node>, animated: &HashSet<String>) {
     for node in nodes {
         if let Node::Element(elem) = node {
-            // An animation of rx or ry would have nothing to act on once it is a circle.
-            if elem.name == "ellipse" && !is_animated(elem, animated) {
+            // An animation or CSS for rx or ry would have nothing to act on once it is a circle.
+            if elem.name == "ellipse"
+                && !is_animated(elem, animated)
+                && !style_may_set(elem, &["rx", "ry"])
+            {
                 let rx = elem.attributes.get("rx").cloned();
                 let ry = elem.attributes.get("ry").cloned();
 

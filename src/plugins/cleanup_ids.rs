@@ -172,7 +172,7 @@ fn short_id(mut index: usize) -> String {
 fn has_style_or_escapes(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Element(elem) => {
-            elem.name == "style"
+            elem.local_name() == "style"
                 || elem
                     .attributes
                     .values()

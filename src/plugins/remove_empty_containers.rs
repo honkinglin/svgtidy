@@ -1,4 +1,5 @@
 use crate::plugins::collections::{find_used_ids, node_has_used_id};
+use crate::plugins::util::stylesheet_may_set;
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::HashSet;
@@ -11,14 +12,20 @@ impl Plugin for RemoveEmptyContainers {
         for node in &doc.root {
             find_used_ids(node, &mut used_ids);
         }
-        process_nodes(&mut doc.root, "", &used_ids);
+        let css_sets_filter = stylesheet_may_set(&doc.root, &["filter"]);
+        process_nodes(&mut doc.root, "", &used_ids, css_sets_filter);
     }
 }
 
-fn process_nodes(nodes: &mut Vec<Node>, parent: &str, used_ids: &HashSet<String>) {
+fn process_nodes(
+    nodes: &mut Vec<Node>,
+    parent: &str,
+    used_ids: &HashSet<String>,
+    css_sets_filter: bool,
+) {
     for node in nodes.iter_mut() {
         if let Node::Element(elem) = node {
-            process_nodes(&mut elem.children, &elem.name, used_ids);
+            process_nodes(&mut elem.children, &elem.name, used_ids, css_sets_filter);
         }
     }
 
@@ -31,7 +38,8 @@ fn process_nodes(nodes: &mut Vec<Node>, parent: &str, used_ids: &HashSet<String>
         let Node::Element(elem) = node else {
             return true;
         };
-        let has_filter = elem.attributes.contains_key("filter")
+        let has_filter = (css_sets_filter && elem.name == "g")
+            || elem.attributes.contains_key("filter")
             || elem
                 .attributes
                 .get("style")
@@ -59,6 +67,14 @@ mod tests {
     use super::*;
     use crate::parser;
     use crate::printer;
+
+    #[test]
+    fn test_keep_empty_g_with_filter_from_stylesheet() {
+        let input = "<svg><style>.a{filter:url(#f)}</style><g class=\"a\"/></svg>";
+        let mut doc = parser::parse(input).unwrap();
+        RemoveEmptyContainers.apply(&mut doc);
+        assert_eq!(printer::print(&doc), input);
+    }
 
     #[test]
     fn test_remove_empty_g() {

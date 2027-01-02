@@ -1,4 +1,4 @@
-use crate::plugins::util::parse_declarations;
+use crate::plugins::util::{parse_declarations, stylesheet_may_set};
 use crate::plugins::Plugin;
 use crate::tree::{Document, Node};
 use std::collections::HashMap;
@@ -7,6 +7,11 @@ pub struct ConvertOneStopGradients;
 
 impl Plugin for ConvertOneStopGradients {
     fn apply(&self, doc: &mut Document) {
+        // The color of a stop can come from a stylesheet instead.
+        if stylesheet_may_set(&doc.root, &["stop-color", "stop-opacity"]) {
+            return;
+        }
+
         // Phase 1: Find 1-stop gradients
         let gradients = find_one_stop_gradients(&doc.root);
 
@@ -106,6 +111,14 @@ mod tests {
     use super::*;
     use crate::parser;
     use crate::printer;
+
+    #[test]
+    fn test_keep_gradient_with_color_from_stylesheet() {
+        let input = "<svg><style>stop{stop-color:red}</style><linearGradient id=\"a\"><stop stop-color=\"blue\"/></linearGradient><rect fill=\"url(#a)\"/></svg>";
+        let mut doc = parser::parse(input).unwrap();
+        ConvertOneStopGradients.apply(&mut doc);
+        assert_eq!(printer::print(&doc), input);
+    }
 
     #[test]
     fn test_convert_gradient() {

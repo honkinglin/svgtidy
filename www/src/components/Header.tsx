@@ -1,4 +1,4 @@
-import { Github, Moon, Sun } from 'lucide-react';
+import { Bug, Github, Moon, Sun } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 export function Header() {
@@ -27,6 +27,14 @@ export function Header() {
           <img src="/logo.svg" alt="SvgTidy Logo" className="h-8" />
         </a>
         <div className="flex items-center gap-4">
+            <a
+              href="/#report"
+              className="flex items-center gap-2 text-sm text-text-muted hover:text-text no-underline transition-colors duration-200"
+              title="Report a problem"
+            >
+              <Bug size={20} />
+              <span className="hidden sm:inline">Report a problem</span>
+            </a>
             <button
               onClick={() => setIsDark(!isDark)}
               className="p-2 text-text-muted hover:text-text rounded-full hover:bg-black/5 transition-colors"

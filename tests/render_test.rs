@@ -17,7 +17,8 @@ use resvg::{tiny_skia, usvg};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use svgtidy::pipeline::{plugin_descriptors, OptimizeOptions};
-use svgtidy::printer::print_pretty;
+use svgtidy::printer::{print, print_pretty};
+use svgtidy::tree::{Element, Node};
 use svgtidy::{optimize_to_document, optimize_with_options};
 
 /// The longer side of the rendered images, in pixels.
@@ -44,7 +45,78 @@ fn optimizing_does_not_change_rendering() {
     if let Some(extra) = std::env::var_os("SVGTIDY_CORPUS") {
         dirs.extend(std::env::split_paths(&extra));
     }
+    check_all(&svg_files(&dirs), |input| Some(input));
+}
 
+/// The corpus again, with the presentation attributes moved into a stylesheet. The attributes stay,
+/// with values that hide the element or make it look different: plugins must not rely on them.
+#[test]
+fn optimizing_respects_stylesheets() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = svg_files(&[root.join("tests/corpus")]);
+    let some_files: Vec<PathBuf> = files.into_iter().step_by(4).collect();
+    check_all(&some_files, |input| move_attributes_to_stylesheet(&input));
+}
+
+fn move_attributes_to_stylesheet(input: &str) -> Option<String> {
+    if input.contains("<style") {
+        return None;
+    }
+    let mut doc = svgtidy::parser::parse(input).ok()?;
+    let mut css = String::new();
+    let root = doc.root.iter_mut().find_map(|node| match node {
+        Node::Element(elem) if elem.name == "svg" => Some(elem),
+        _ => None,
+    })?;
+    for node in &mut root.children {
+        move_attributes(node, &mut css);
+    }
+    let mut style = Element::new("style");
+    style.children.push(Node::Text(css));
+    root.children.insert(0, Node::Element(style));
+    Some(print(&doc))
+}
+
+fn move_attributes(node: &mut Node, css: &mut String) {
+    let Node::Element(elem) = node else { return };
+    let mut declarations = String::new();
+    for (name, misleading) in [
+        ("clip-path", "none"),
+        ("fill", "none"),
+        ("fill-opacity", "0"),
+        ("filter", "none"),
+        ("mask", "none"),
+        ("opacity", ".5"),
+        ("stop-color", "lime"),
+        ("stop-opacity", ".3"),
+        ("stroke", "none"),
+        ("stroke-width", "0"),
+    ] {
+        if let Some(value) = elem.attributes.get_mut(name) {
+            if !value.trim().is_empty() && !value.contains([';', '{', '}', '&', '"', '\\']) {
+                declarations += &format!("{name}:{value};");
+                *value = misleading.to_string();
+            }
+        }
+    }
+    let can_hide = matches!(elem.name.as_str(), "g" | "path" | "rect" | "circle");
+    if can_hide && !elem.attributes.contains_key("display") {
+        elem.attributes.insert("display".into(), "none".into());
+        declarations += "display:inline;";
+    }
+    if !declarations.is_empty() {
+        let class = format!("moved{}", css.len());
+        // Not simple enough for inlineStyles, which would remove the stylesheet.
+        *css += &format!("svg .{class}{{{declarations}}}");
+        let classes = elem.attributes.entry("class".into()).or_default();
+        *classes = format!("{classes} {class}").trim().to_string();
+    }
+    for child in &mut elem.children {
+        move_attributes(child, css);
+    }
+}
+
+fn svg_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = dirs
         .iter()
         .flat_map(|dir| walkdir::WalkDir::new(dir).sort_by_file_name())
@@ -53,7 +125,12 @@ fn optimizing_does_not_change_rendering() {
         .collect();
     files.dedup();
     assert!(!files.is_empty(), "no SVG files found in {dirs:?}");
+    files
+}
 
+/// Checks what `prepare` makes of the files. Those it returns nothing for are skipped.
+fn check_all(files: &[PathBuf], prepare: impl Fn(String) -> Option<String> + Sync) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut fonts = usvg::fontdb::Database::new();
     fonts.load_fonts_dir(root.join("tests/fonts"));
     if let Some(dir) = std::env::var_os("SVGTIDY_FONTS") {
@@ -69,7 +146,7 @@ fn optimizing_does_not_change_rendering() {
 
     let results: Vec<_> = files
         .par_iter()
-        .map(|path| (path, check(path, &fonts)))
+        .map(|path| (path, check(path, &prepare, &fonts)))
         .collect();
 
     let skipped = results
@@ -105,9 +182,14 @@ fn max_different(path: &Path) -> f64 {
     }
 }
 
-fn check(path: &Path, fonts: &usvg::FontdbResolver) -> Result<Outcome, String> {
-    let Ok(input) = std::fs::read_to_string(path) else {
-        return Ok(Outcome::NotRenderable); // not UTF-8
+fn check(
+    path: &Path,
+    prepare: impl Fn(String) -> Option<String>,
+    fonts: &usvg::FontdbResolver,
+) -> Result<Outcome, String> {
+    // Files that are not UTF-8 are skipped, too.
+    let Some(input) = std::fs::read_to_string(path).ok().and_then(prepare) else {
+        return Ok(Outcome::NotRenderable);
     };
     let max_different = max_different(path);
     let options = usvg::Options {

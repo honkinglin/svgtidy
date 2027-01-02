@@ -28,7 +28,7 @@ fn remove_useless_defs_in_nodes(nodes: &mut Vec<Node>, used_ids: &HashSet<String
             if elem.name == "defs" {
                 elem.children.retain(|child| match child {
                     // A stylesheet or script in <defs> still applies to the whole document.
-                    Node::Element(c) if matches!(c.name.as_str(), "style" | "script") => true,
+                    Node::Element(c) if matches!(c.local_name(), "style" | "script") => true,
                     Node::Element(_) => node_has_used_id(child, used_ids),
                     _ => false,
                 });

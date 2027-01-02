@@ -12,7 +12,7 @@ impl Plugin for RemoveStyleElement {
 fn remove_style_recursive(nodes: &mut Vec<Node>) {
     nodes.retain(|node| {
         if let Node::Element(elem) = node {
-            if elem.name == "style" {
+            if elem.local_name() == "style" {
                 return false;
             }
         }

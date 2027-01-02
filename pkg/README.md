@@ -324,6 +324,10 @@ Measured on an Apple M3 Pro, with SVGO 4.
 Size, compared with SVGO's default preset on about 300 files of each set: Tabler 6% smaller, OpenMoji
 3%, Twemoji 2%, Simple Icons 2%, Devicon 1%, Material Symbols the same, Lucide 2% larger.
 
+## 🐛 Reporting a problem
+
+An SVG looks different after optimizing? [Put it into the playground](https://svgtidy.vercel.app/#report): it compares the images, finds the plugin that causes the difference, and fills in the issue for you.
+
 ## 🤝 Contributing
 
 Contributions are welcome! [CONTRIBUTING.md](https://github.com/honkinglin/svgtidy/blob/main/CONTRIBUTING.md) explains how to build and test svgtidy, and [ROADMAP.md](https://github.com/honkinglin/svgtidy/blob/main/ROADMAP.md) what is planned. [CHANGELOG.md](https://github.com/honkinglin/svgtidy/blob/main/CHANGELOG.md) lists what changed, and [docs/versioning.md](https://github.com/honkinglin/svgtidy/blob/main/docs/versioning.md) what may change.

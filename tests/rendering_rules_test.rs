@@ -171,6 +171,36 @@ fn escapes_css_from_cdata() {
 }
 
 #[test]
+fn keeps_css_in_cdata_if_escapes_are_longer() {
+    let css = ".a{fill:url(x?a&b&c&d&e&f&g&h)}";
+    assert_eq!(
+        optimize_content(&format!(
+            "<style><![CDATA[{css}]]></style><style><![CDATA[{css}]]></style>"
+        )),
+        format!("<style><![CDATA[{css}\n{css}]]></style>")
+    );
+    assert_unchanged(&format!(
+        "<style><![CDATA[{css}]]></style><style>.b{{fill:red}}</style>"
+    ));
+}
+
+#[test]
+fn keeps_attributes_that_a_stylesheet_selects() {
+    assert_unchanged("<style>@media screen{[fill='#ff0000']{opacity:.5}}</style><path d=\"M0 0h5v5z\" fill=\"#ff0000\"/>");
+}
+
+#[test]
+fn keeps_decimals_that_css_magnifies() {
+    assert_unchanged("<style>@media screen{.a{transform:scale(1000)}}</style><path d=\"M.00123.00123H.0169V.0169z\"/>");
+    assert_unchanged("<path d=\"M.00123.00123H.0169V.0169z\" style=\"transform:scale(1000)\"/>");
+}
+
+#[test]
+fn keeps_what_a_prefixed_style_element_shows() {
+    assert_unchanged("<svg:style>@media screen{.a{display:inline}}</svg:style><g class=\"a\" display=\"none\"><path d=\"M0 0h5v5z\"/></g>");
+}
+
+#[test]
 fn keeps_stylesheets_with_imports_apart() {
     assert_unchanged("<style>.a{fill:red}.a{x:1}</style><style>@import url(b.css);</style>");
 }

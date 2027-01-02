@@ -136,7 +136,7 @@ fn count_style_elements(nodes: &[Node]) -> usize {
     nodes
         .iter()
         .map(|node| match node {
-            Node::Element(elem) if elem.name == "style" => 1,
+            Node::Element(elem) if elem.local_name() == "style" => 1,
             Node::Element(elem) => count_style_elements(&elem.children),
             _ => 0,
         })
@@ -183,7 +183,7 @@ fn collect_style_plans_inner(nodes: &[Node], path: &mut Vec<usize>, plans: &mut 
         path.push(index);
 
         if let Node::Element(elem) = node {
-            if elem.name == "style" {
+            if elem.local_name() == "style" {
                 if let Some(plan) = build_style_plan(elem, path.clone()) {
                     plans.push(plan);
                 }
@@ -385,21 +385,21 @@ fn collect_selector_matches_inner(
 
 fn element_matches_selector(elem: &Element, selector: &SimpleSelector) -> bool {
     match selector {
-        SimpleSelector::Tag(name) => elem.name == *name,
+        SimpleSelector::Tag(name) => elem.local_name() == name,
         SimpleSelector::Class(name) => elem
             .attributes
             .get("class")
             .is_some_and(|classes| classes.split_whitespace().any(|class| class == name)),
         SimpleSelector::Id(name) => elem.attributes.get("id").is_some_and(|id| id == name),
         SimpleSelector::TagClass(tag, class) => {
-            elem.name == *tag
+            elem.local_name() == tag
                 && elem
                     .attributes
                     .get("class")
                     .is_some_and(|classes| classes.split_whitespace().any(|value| value == class))
         }
         SimpleSelector::TagId(tag, id) => {
-            elem.name == *tag && elem.attributes.get("id").is_some_and(|value| value == id)
+            elem.local_name() == tag && elem.attributes.get("id").is_some_and(|value| value == id)
         }
     }
 }
