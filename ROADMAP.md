@@ -37,11 +37,10 @@ attributes of groups moved to an only child, multipass, and the missing SVGO plu
 ## P2: Developer experience
 
 Done: a config file, presets, parameters and SVGO configurations; stdin, globs, `--check`,
-`--dry-run`, `--in-place` and a size report in the CLI; statistics in the JS API; Rollup, esbuild,
+`--dry-run`, `--in-place` and a size report in the CLI; `npx svgtidy` and prebuilt binaries; statistics in the JS API; Rollup, esbuild,
 Rspack and Next.js, and Vite in dev; a playground with plugin switches, a diff and links; documentation
 of every plugin and a migration guide. What is left:
 
-- **Install without Rust**: prebuilt binaries in the GitHub releases, and an `npx svgtidy` command.
 - **A JSON schema** for `svgtidy.config.json`, for completion in editors.
 - **The config file in JavaScript**: the bundler plugins only take options, not the file.
 

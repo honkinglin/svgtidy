@@ -48,6 +48,7 @@
 //! [docs/plugins.md](https://github.com/honkinglin/svgtidy/blob/main/docs/plugins.md).
 
 pub mod config;
+mod math;
 pub mod parser;
 mod path;
 mod path_simplify;
@@ -57,7 +58,7 @@ pub mod printer;
 pub mod tree;
 pub mod visitor;
 
-use crate::config::Config;
+use crate::config::{Config, Overrides};
 use crate::pipeline::{
     apply_and_report, apply_default_pipeline, plugin_descriptors, OptimizeOptions,
 };
@@ -244,6 +245,36 @@ pub fn plugins_js() -> js_sys::Array {
         object
     });
     plugins.collect()
+}
+
+/// For the command in the npm package (npm/cli), not part of the API.
+#[wasm_bindgen(js_name = CliConfig, skip_typescript)]
+pub struct CliConfig(Config);
+
+#[wasm_bindgen(js_class = CliConfig)]
+impl CliConfig {
+    /// From the content of a configuration file, if there is one.
+    #[wasm_bindgen(constructor, skip_typescript)]
+    pub fn new(json: Option<String>) -> Result<CliConfig, JsError> {
+        let config = json.map_or(Ok(Config::default()), |json| Config::from_json(&json));
+        Ok(Self(config.map_err(|error| JsError::new(&error))?))
+    }
+
+    /// Adds the options of the command line, as JSON.
+    #[wasm_bindgen(skip_typescript)]
+    pub fn apply(&mut self, overrides: &str) -> Result<(), JsError> {
+        let overrides = Overrides::from_json(overrides);
+        let result = overrides.and_then(|overrides| self.0.apply(&overrides));
+        result.map_err(|error| JsError::new(&error))
+    }
+
+    #[wasm_bindgen(skip_typescript)]
+    pub fn optimize(&self, svg: &str) -> Result<String, JsError> {
+        match optimize_to_document(svg, &self.0.optimize) {
+            Ok(doc) => Ok(print_with(&doc, &self.0)),
+            Err(error) => Err(JsError::new(&error)),
+        }
+    }
 }
 
 fn print_with(doc: &Document, config: &Config) -> String {

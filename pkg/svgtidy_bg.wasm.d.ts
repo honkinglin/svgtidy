@@ -1,6 +1,10 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const __wbg_cliconfig_free: (a: number, b: number) => void;
+export const cliconfig_apply: (a: number, b: number, c: number) => [number, number];
+export const cliconfig_new: (a: number, b: number) => [number, number, number];
+export const cliconfig_optimize: (a: number, b: number, c: number) => [number, number, number, number];
 export const optimize: (a: number, b: number, c: any) => [number, number, number, number];
 export const optimizeWithStats: (a: number, b: number, c: any) => [number, number, number];
 export const plugins: () => any;

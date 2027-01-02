@@ -20,6 +20,7 @@ quick-xml = "0.43.0"
 clap = { version = "4.4", features = ["derive"] }
 glob = "0.3"
 indexmap = "2.1"
+libm = "0.2"
 regex = "1.12.2"
 serde_json = { version = "1", features = ["preserve_order"] }
 walkdir = "3"

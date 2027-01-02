@@ -18,6 +18,8 @@
     "svgtidy.d.ts",
     "node/",
     "data-url.js",
+    "cli.js",
+    "glob.js",
     "rollup.js",
     "rollup.d.ts",
     "esbuild.js",
@@ -35,6 +37,9 @@
     "wasm",
     "webassembly"
   ],
+  "bin": {
+    "svgtidy": "cli.js"
+  },
   "exports": {
     ".": {
       "types": "./svgtidy.d.ts",

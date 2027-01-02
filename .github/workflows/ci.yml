@@ -39,6 +39,9 @@ jobs:
       # the committed one can't work. Test the rebuilt package instead.
       - name: Test pkg
         run: npm --prefix npm test
+      # The same tests and the same output as the Rust program.
+      - name: Test the npm command
+        run: npm --prefix npm run test:cli
       # Installed outside of the workspace in npm/, whose packages may depend on a version of svgtidy
       # that is about to be published.
       - name: Test integrations

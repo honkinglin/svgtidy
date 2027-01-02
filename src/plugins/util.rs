@@ -1,5 +1,6 @@
 //! Helpers shared by several plugins.
 
+use crate::math::{log10, power_of_ten};
 use crate::plugins::convert_transform::transform_scale;
 use crate::tree::{Element, Node};
 use std::collections::{HashMap, HashSet};
@@ -21,7 +22,7 @@ pub fn round_to(n: f64, precision: usize) -> f64 {
     if precision > MAX_PRECISION || !n.is_finite() {
         return n;
     }
-    let factor = 10f64.powi(precision as i32);
+    let factor = power_of_ten(precision as i32);
     let rounded = (n * factor).round() / factor;
     if rounded.is_finite() {
         rounded
@@ -42,7 +43,7 @@ pub fn format_number(n: f64, precision: usize, strip_leading_zero: bool) -> Stri
 pub fn push_number(out: &mut String, n: f64, precision: usize, strip_leading_zero: bool) {
     if precision <= 9 {
         // Formatting the digits as an integer is several times faster than formatting a float.
-        let scaled = (n * 10f64.powi(precision as i32)).round();
+        let scaled = (n * power_of_ten(precision as i32)).round();
         if scaled.abs() < 1e15 {
             return push_decimal(out, scaled as i64, precision, strip_leading_zero);
         }
@@ -515,7 +516,7 @@ fn stylesheet_scale(nodes: &[Node]) -> f64 {
 /// How many more decimals coordinates need at this scale: one for each factor of ten.
 pub fn extra_decimals(scale: f64) -> usize {
     if scale.is_finite() && scale >= 10.0 {
-        ((scale.log10() + 1e-9) as usize).min(MAX_PRECISION)
+        ((log10(scale) + 1e-9) as usize).min(MAX_PRECISION)
     } else {
         0
     }

@@ -14,6 +14,10 @@ rm -f pkg/.gitignore pkg/node/.gitignore
 # Bundler plugins, as svgtidy/rollup and svgtidy/esbuild.
 cp npm/integrations/*.js npm/integrations/*.d.ts pkg/
 
+# The command, for npx svgtidy.
+cp npm/cli/cli.js npm/cli/glob.js pkg/
+chmod +x pkg/cli.js
+
 # The package root is "type": "module"; the Node build is CommonJS.
 printf '{\n  "type": "commonjs"\n}\n' > pkg/node/package.json
 
@@ -26,8 +30,11 @@ pkg.files = [...new Set([
   ...(pkg.files || []),
   "node/",
   "data-url.js",
+  "cli.js",
+  "glob.js",
   ...integrations.flatMap((name) => [`${name}.js`, `${name}.d.ts`]),
 ])];
+pkg.bin = { svgtidy: "cli.js" };
 pkg.exports = {
   ".": {
     types: "./svgtidy.d.ts",

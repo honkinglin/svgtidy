@@ -1,5 +1,6 @@
 //! Replaces path commands with shorter ones that draw the same, within the precision asked for.
 
+use crate::math::{atan2, hypot};
 use crate::path::{arc_shape, stringify, unit, Command};
 use crate::plugins::util::round_to;
 
@@ -65,7 +66,7 @@ fn map_with_start(
 }
 
 fn distance(a: Point, b: Point) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
+    hypot(a.0 - b.0, a.1 - b.1)
 }
 
 /// Turns curves and arcs that are straight into lines.
@@ -105,7 +106,7 @@ fn straighten(commands: &[Command], unit: f64) -> Vec<Command> {
 /// True if a control point is on the way from `a` to `b`.
 fn is_on_segment(point: Point, a: Point, b: Point, tolerance: f64) -> bool {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length = dx.hypot(dy);
+    let length = hypot(dx, dy);
     if length == 0.0 {
         return false;
     }
@@ -248,7 +249,7 @@ fn circle(a: Point, b: Point, c: Point) -> Option<(Point, f64)> {
     }
     let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);
     let (x, y) = ((cy * b2 - by * c2) / det, (bx * c2 - cx * b2) / det);
-    Some(((a.0 + x, a.1 + y), x.hypot(y)))
+    Some(((a.0 + x, a.1 + y), hypot(x, y)))
 }
 
 /// How much an arc may deviate from a curve it replaces, which turns by `sweep`.
@@ -257,9 +258,8 @@ fn circle(a: Point, b: Point, c: Point) -> Option<(Point, f64)> {
 /// circle at any size. For smaller angles the error shrinks with the sixth power.
 fn arc_tolerance(r: f64, sweep: f64, unit: f64) -> f64 {
     let quarters = (sweep.abs() / std::f64::consts::FRAC_PI_2).min(1.0);
-    (2.5 * unit)
-        .max(0.0003 * r * quarters.powi(6))
-        .min(0.005 * r)
+    let cube = quarters * quarters * quarters;
+    (2.5 * unit).max(0.0003 * r * cube * cube).min(0.005 * r)
 }
 
 /// Turns runs of curves that follow a circle into arcs, where that is shorter.
@@ -288,7 +288,7 @@ fn fit_arcs(commands: &[Command], p: usize, unit: f64) -> Vec<Command> {
 fn fit_arc(commands: &[Command], from: Point, p: usize, unit: f64) -> Option<(Command, usize)> {
     let first = sample(from, commands.first()?)?;
     let (center, r) = circle(from, first[3], first[7])?;
-    let angle = |point: Point| (point.1 - center.1).atan2(point.0 - center.0);
+    let angle = |point: Point| atan2(point.1 - center.1, point.0 - center.0);
 
     let mut points = Vec::new();
     let mut count = 0;

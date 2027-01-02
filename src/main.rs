@@ -5,9 +5,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use svgtidy::config::{apply_preset, Config};
+use svgtidy::config::{Config, Overrides};
 use svgtidy::optimize_to_document;
-use svgtidy::pipeline::{unknown_plugin_names, OptimizeOptions};
 use svgtidy::printer;
 use walkdir::WalkDir;
 
@@ -106,30 +105,23 @@ fn build_config(args: &Args) -> Result<Config, String> {
         None => Config::default(),
     };
 
-    config.pretty |= args.pretty;
-    let options = &mut config.optimize;
-    if let Some(preset) = &args.preset {
-        // Replaces the plugins that the file turns on and off.
-        let defaults = OptimizeOptions::default();
-        options.enable = defaults.enable;
-        options.disable = defaults.disable;
-        apply_preset(options, preset)?;
-    }
-    if let Some(precision) = args.precision {
-        options.precision = precision as usize;
-        options.precisions.clear();
-    }
-    for name in &args.enable {
-        options.disable.remove(name);
-        options.enable.insert(name.clone());
-    }
-    options.disable.extend(args.disable.iter().cloned());
-    let unknown = unknown_plugin_names(options);
-    if !unknown.is_empty() {
-        return Err(format!("Unknown plugin(s): {}", unknown.join(", ")));
-    }
-    add_params(options, args)?;
+    config.apply(&overrides(args))?;
     Ok(config)
+}
+
+fn overrides(args: &Args) -> Overrides {
+    Overrides {
+        preset: args.preset.clone(),
+        precision: args.precision,
+        enable: args.enable.clone(),
+        disable: args.disable.clone(),
+        prefix_ids: args.prefix_ids.clone(),
+        remove_attrs: args.remove_attrs.clone(),
+        remove_elements: args.remove_elements.clone(),
+        add_attribute: args.add_attribute.clone(),
+        add_class: args.add_class.clone(),
+        pretty: args.pretty,
+    }
 }
 
 /// Looks in the current directory and the ones above it.
@@ -137,36 +129,6 @@ fn find_config() -> Option<PathBuf> {
     let current = std::env::current_dir().ok()?;
     let mut files = current.ancestors().map(|dir| dir.join(CONFIG_FILE));
     files.find(|file| file.is_file())
-}
-
-fn add_params(options: &mut OptimizeOptions, args: &Args) -> Result<(), String> {
-    let params = &mut options.params;
-    if let Some(prefix) = &args.prefix_ids {
-        params.prefix_ids = Some(prefix.clone());
-    }
-    params.remove_attrs.extend(args.remove_attrs.clone());
-    params.add_classes.extend(args.add_class.clone());
-    for selector in &args.remove_elements {
-        if let Some(id) = selector.strip_prefix('#') {
-            params.remove_ids.push(id.to_string());
-        } else if let Some(class) = selector.strip_prefix('.') {
-            params.remove_classes.push(class.to_string());
-        } else {
-            return Err(format!(
-                "--remove-elements needs #id or .class, not {selector:?}"
-            ));
-        }
-    }
-    for attribute in &args.add_attribute {
-        let (name, value) = attribute
-            .split_once('=')
-            .ok_or_else(|| format!("--add-attribute needs NAME=VALUE, not {attribute:?}"))?;
-        // Instead of the one from the configuration file.
-        params.add_attributes.retain(|(other, _)| other != name);
-        let attribute = (name.to_string(), value.to_string());
-        params.add_attributes.push(attribute);
-    }
-    params.validate()
 }
 
 fn optimize(text: &str, config: &Config) -> Result<String, String> {
@@ -207,6 +169,7 @@ fn find_inputs(patterns: &[String]) -> Result<(Vec<Input>, bool), String> {
                 if path.is_dir() {
                     continue;
                 }
+                let path = without_current_dir(&path);
                 let relative = path.strip_prefix(&base).unwrap_or(&path).to_path_buf();
                 inputs.push(Input { path, relative });
             }
@@ -242,7 +205,14 @@ fn glob_base(pattern: &Path) -> PathBuf {
     pattern
         .components()
         .take_while(|part| !has_wildcard(part))
+        .filter(|part| *part != Component::CurDir)
         .collect()
+}
+
+/// `a/./b` is `a/b`, so that no file is found twice.
+fn without_current_dir(path: &Path) -> PathBuf {
+    let parts = path.components();
+    parts.filter(|part| *part != Component::CurDir).collect()
 }
 
 struct Outcome {
