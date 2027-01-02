@@ -9,12 +9,31 @@ pub fn find_used_ids(node: &Node, used_ids: &mut HashSet<String>) {
                 extract_ids_from_attr(key, value, used_ids);
             }
 
+            // Rules of a stylesheet may refer to ids, too: `.a{fill:url(#b)}`
+            if elem.name == "style" {
+                for child in &elem.children {
+                    if let Node::Text(css) | Node::Cdata(css) = child {
+                        extract_ids_from_css(css, used_ids);
+                    }
+                }
+            }
+
             // Recurse
             for child in &elem.children {
                 find_used_ids(child, used_ids);
             }
         }
         _ => {}
+    }
+}
+
+fn extract_ids_from_css(css: &str, used_ids: &mut HashSet<String>) {
+    for rest in css.split("url(").skip(1) {
+        let Some(end) = rest.find(')') else { continue };
+        let url = rest[..end].trim().trim_matches(['"', '\'']);
+        if let Some(id) = url.strip_prefix('#') {
+            used_ids.insert(id.to_string());
+        }
     }
 }
 

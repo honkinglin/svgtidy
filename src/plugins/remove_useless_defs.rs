@@ -77,6 +77,16 @@ mod tests {
     }
 
     #[test]
+    fn test_keep_ids_used_in_stylesheet() {
+        for url in ["#a", "'#a'", "\"#a\"", " #a "] {
+            let input = format!("<svg><defs><linearGradient id=\"a\"/><style>.x{{fill:url({url})}}</style></defs></svg>");
+            let mut doc = parser::parse(&input).unwrap();
+            RemoveUselessDefs.apply(&mut doc);
+            assert!(printer::print(&doc).contains("linearGradient"), "{url}");
+        }
+    }
+
+    #[test]
     fn test_keep_symbols_with_ids_for_sprite_sheets() {
         let input = "<svg><defs><symbol id=\"icon-home\"><path/></symbol><symbol><path/></symbol></defs></svg>";
         let expected = "<svg><defs><symbol id=\"icon-home\"><path/></symbol></defs></svg>";
